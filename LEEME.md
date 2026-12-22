@@ -2,7 +2,7 @@
 
 App web (se instala solo como icono) con buses en directo, planificador, paradas y favoritos.
 
-- `web/`: la app. Archivos estáticos para cualquier alojamiento con https.
+- Raíz del repo: la app. Archivos estáticos para cualquier alojamiento con https.
 - `servidor/index.ts`: puente de solo lectura (función de Supabase, sin verificación JWT).
 - Publicada en https://argu5454.github.io/buses-burgos/ (repo argu5454/buses-burgos).
 
