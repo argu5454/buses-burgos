@@ -1,0 +1,26 @@
+// Piezas sueltas de la pantalla. Todo lo que viene de fuera entra como texto (nunca como HTML).
+export function h(que, props, ...hijos) {
+  const [t, ...cl] = que.split('.'), e = document.createElement(t || 'div'); if (cl.length) e.className = cl.join(' ');
+  if (props && (typeof props !== 'object' || props instanceof Node || Array.isArray(props))) { hijos.unshift(props); props = null; }
+  for (const [k, v] of Object.entries(props || {})) { if (v === null || v === undefined || v === false) continue; if (k === 'on') for (const [q, f] of Object.entries(v)) e.addEventListener(q, f); else if (k === 'toca') { e.addEventListener('click', v); if (t !== 'button' && t !== 'a') { e.tabIndex = 0; e.setAttribute('role', 'button'); e.addEventListener('keydown', x => { if (x.key === 'Enter' || x.key === ' ') { x.preventDefault(); v(x); } }); } } else if (k === 'css') for (const [q, x] of Object.entries(v)) e.style.setProperty(q, x); else if (k === 'class') e.className += ' ' + v; else if (k in e && typeof v !== 'string') e[k] = v; else e.setAttribute(k, v === true ? '' : v); }
+  if (t === 'button' && !e.hasAttribute('type')) e.type = 'button'; mete(e, hijos); return e;
+}
+export function mete(e, hijos) { for (const x of hijos.flat(3)) if (x !== null && x !== undefined && x !== false && x !== '') e.append(x instanceof Node ? x : document.createTextNode(String(x))); return e; }
+
+const T = {
+  buscar: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M16.2 16.2 20.5 20.5', bus: 'M6.5 4h11A2.5 2.5 0 0 1 20 6.5V17H4V6.5A2.5 2.5 0 0 1 6.5 4M4 12h16M7.5 17v2.5M16.5 17v2.5M8 14.6h.01M16 14.6h.01', andar: 'M13 4.2h.01M10 21l2-6-2.6-2.6L11 8l3 2.6 2.6.9M9 9.4 7.4 12.6M12.2 15l2.6 2 1 4',
+  alerta: 'M12 4 21 19.5H3zM12 10v4.2M12 16.9h.01', camara: 'M4.5 7.5h10a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 3 15V9a1.5 1.5 0 0 1 1.5-1.5M16 11l5-2.8v7.6L16 13', estrella: 'm12 3.8 2.5 5.1 5.6.8-4 4 .9 5.6-5-2.7-5 2.7.9-5.6-4-4 5.6-.8z',
+  casa: 'M4 11 12 4.5 20 11M6 9.6V19.500h12V9.6M10 19.500v-5h4v5', trabajo: 'M4.5 8h15A1.5 1.5 0 0 1 21 9.500v8a1.5 1.5 0 0 1-1.5 1.500h-15A1.5 1.5 0 0 1 3 17.500v-8A1.5 1.5 0 0 1 4.5 8M9 8V5.500h6V8M3 13h18', reloj: 'M12 3.800a8.2 8.2 0 1 0 0 16.4 8.2 8.2 0 0 0 0-16.400M12 7.500V12l3 2', cerrar: 'M6 6l12 12M18 6 6 18', atras: 'M14.5 5 8 12l6.5 7', sigue: 'M9.5 5 16 12l-6.5 7', abajo: 'M6 9.5 12 15.5 18 9.5',
+  cambiar: 'M8 4v15M8 19l-3.5-3.500M8 19l3.5-3.500M16 20V5M16 5l-3.5 3.500M16 5l3.5 3.5', yo: 'M20.5 3.5 3.5 10.600l7 2.9 2.9 7z', capas: 'm12 4 9 4.8-9 4.8-9-4.800zM3.8 13 12 17.4 20.2 13', ajustes: 'M5 7h9M18 7h1M5 17h1M10 17h9M16 4.800v4.400M8 14.800v4.400M5 12h14', punto: 'M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11M12 7.600a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8',
+  suena: 'M4 9.500h3.500L12 5.500v13l-4.5-4H4zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11', calla: 'M4 9.500h3.500L12 5.500v13l-4.5-4H4zM16 10l5 5M21 10l-5 5', mas: 'M12 5v14M5 12h14', borrar: 'M5 7h14M9 7V4.500h6V7M7 7l1 12.500h8L17 7', fuera: 'M13.5 4.500h6v6M19.5 4.5 11 13M17 14v4.500a1.5 1.5 0 0 1-1.5 1.500h-10A1.5 1.5 0 0 1 4 18.500v-10A1.5 1.5 0 0 1 5.5 7H10', meta: 'M6 21V4M6 5h11l-2.5 3.500L17 12H6', hecho: 'M5 12.5 10 17.5 19.5 7', lineas: 'M6 4v9a4 4 0 0 0 4 4h8M18 17l-3-3M18 17l-3 3M6 4h.01', campana: 'M12 4a5.5 5.5 0 0 0-5.5 5.500c0 5-2 6.5-2 6.500h15s-2-1.5-2-6.500A5.5 5.5 0 0 0 12 4M10 19a2 2 0 0 0 4 0' };
+const NS = 'http://www.w3.org/2000/svg', svg = (q, a) => { const e = document.createElementNS(NS, q); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); return e; };
+export function icono(n, { lleno, tam = 24 } = {}) { const s = svg('svg', { viewBox: '0 0 24 24', width: tam, height: tam, 'aria-hidden': 'true', class: 'ico' + (lleno ? ' lleno' : '') }); s.append(svg('path', { d: T[n] })); return s; }
+
+/** Lo que distingue a esta app: a cuántas paradas viene tu autobús, dibujado. faltan = 1: la próxima parada es la tuya. */
+export function tira(faltan, color) {
+  const n = Math.min(faltan, 7), W = 176, paso = (W - 34) / Math.max(1, n), s = svg('svg', { viewBox: `0 0 ${W} 22`, class: 'tira', preserveAspectRatio: 'xMinYMid meet', role: 'img', 'aria-label': faltan === 1 ? 'Viene hacia tu parada' : `A ${faltan} paradas` }), fin = W - 9, x0 = fin - n * paso;
+  s.append(svg('path', { d: `M${x0} 11H${fin}`, stroke: color, 'stroke-width': 3, 'stroke-linecap': 'round', opacity: .35 })); if (faltan > 7) s.append(svg('path', { d: `M${x0 + paso * .62} 11h${paso * .5}`, class: 'tira-hueco', 'stroke-width': 5, 'stroke-dasharray': '2 4' }));
+  for (let i = 1; i < n; i++) s.append(svg('circle', { cx: x0 + i * paso, cy: 11, r: 3, class: 'tira-parada', stroke: color })); s.append(svg('circle', { cx: fin, cy: 11, r: 6, class: 'tira-mia', stroke: color }));
+  const b = svg('g', { transform: `translate(${x0 + (faltan === 1 ? 6 : 3)} 0)`, class: 'tira-bus' }); b.append(svg('rect', { x: -11, y: 3, width: 24, height: 14, rx: 4.5, fill: color }), svg('path', { d: 'M-7 7h4M0 7h4M7 7h2.5', stroke: '#fff', 'stroke-width': 3, 'stroke-linecap': 'round' }), svg('circle', { cx: -5, cy: 17.5, r: 2.1, fill: color }), svg('circle', { cx: 7, cy: 17.5, r: 2.1, fill: color })); s.append(b); return s;
+}
+export const chapa = (l, tam = '') => h('span.chapa' + (tam ? '.' + tam : ''), { css: { '--c': l.color, '--t': l.letra }, 'aria-label': 'Línea ' + l.corta }, l.corta);

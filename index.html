@@ -1,59 +1,44 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-v="2026.12.30.1439">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob: https://movilidad.aytoburgos.es https://etraffic.dgt.es; connect-src 'self' https://hxykqwzahqyymmvdrjev.supabase.co https://tiles.openfreemap.org https://www.cartociudad.es; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Bus Burgos</title>
-<meta name="theme-color" content="#8f1d2c">
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="description" content="Autobuses de Burgos en directo: cuándo pasa el tuyo, por dónde va y cómo llegar.">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f5f1f8">
+<meta name="format-detection" content="telephone=no">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<meta name="apple-mobile-web-app-title" content="Bus Burgos">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icono-180.png">
+<link rel="icon" type="image/png" href="icono-192.png">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="app.css">
+<link rel="modulepreload" href="mapa.js"><link rel="modulepreload" href="vendor/maplibre/maplibre-gl.mjs">
+<script type="module" src="app.js"></script>
 </head>
 <body>
-<div id="map"></div>
-<div id="status" hidden></div>
-<main id="panel">
-  <section data-tab="buses">
-    <label>Línea <select id="line"><option value="">Todas</option></select></label>
-    <p id="busInfo" class="muted"></p>
-  </section>
-  <section data-tab="ruta" hidden>
-    <div class="place"><input id="from" placeholder="Desde: calle, parada o sitio" autocomplete="off"><button data-pick="from" title="Elegir en el mapa">🗺️</button><button data-gps="from" title="Mi ubicación">📍</button></div>
-    <div class="place"><input id="to" placeholder="Hasta…" autocomplete="off"><button data-pick="to" title="Elegir en el mapa">🗺️</button><button data-gps="to" title="Mi ubicación">📍</button></div>
-    <ul id="suggest" class="list"></ul>
-    <div class="row">
-      <select id="mode"><option value="now">Salir ahora</option><option value="dep">Salir a las</option><option value="arr">Llegar antes de</option></select>
-      <input id="when" type="datetime-local" hidden>
-      <button id="swap" title="Invertir">⇅</button>
-    </div>
-    <div class="row"><button id="go" class="main">Buscar ruta</button><button id="saveRoute" title="Guardar ruta">★ Guardar</button></div>
-    <div id="results"></div>
-  </section>
-  <section data-tab="paradas" hidden>
-    <input id="stopQ" placeholder="Nombre o número de parada" autocomplete="off">
-    <ul id="stopList" class="list"></ul>
-    <div id="stopView"></div>
-  </section>
-  <section data-tab="favs" hidden>
-    <h2>Rutas</h2><ul id="favRoutes" class="list"></ul>
-    <h2>Puntos</h2><ul id="favPoints" class="list"></ul>
-    <button id="addPoint">＋ Añadir punto en el mapa</button>
-    <h2>Paradas</h2><ul id="favStops" class="list"></ul>
-    <p class="muted">Se guardan solo en este móvil.</p>
-  </section>
+<div id="mapa" aria-label="Mapa de Burgos"></div>
+<div id="velo" aria-hidden="true"></div>
+<p id="chivato" role="status" hidden></p>
+<div id="lado"></div>
+<div id="capas" hidden></div>
+<main id="hoja">
+  <button id="asa" type="button" aria-label="Agrandar o encoger el panel"><i></i></button>
+  <div id="cabeza"></div>
+  <div id="cuerpo"><noscript>Esta app necesita JavaScript.</noscript></div>
+  <div id="pie" hidden></div>
 </main>
-<nav>
-  <button data-go="buses" class="on">🚌<span>En directo</span></button>
-  <button data-go="ruta">🧭<span>Ruta</span></button>
-  <button data-go="paradas">🚏<span>Paradas</span></button>
-  <button data-go="favs">★<span>Favoritos</span></button>
+<nav id="barra" aria-label="Secciones">
+  <button type="button" data-v="ir"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 3.5 3.5 10.600l7 2.900 2.900 7z"/></svg><span>Ir</span></button>
+  <button type="button" data-v="paradas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v18M7 4h10l2 3-2 3H7M12 7h.01"/></svg><span>Paradas</span></button>
+  <button type="button" data-v="lineas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.500 4h11A2.500 2.500 0 0 1 20 6.500V17H4V6.500A2.500 2.500 0 0 1 6.500 4M4 12h16M7.500 17v2.500M16.500 17v2.500"/></svg><span>Líneas</span></button>
+  <button type="button" data-v="avisos"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 21 19.500H3zM12 10v4.200M12 16.900h.01"/></svg><span>Avisos</span><i id="n-avisos" hidden></i></button>
 </nav>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="fflate.js"></script>
-<script src="config.js"></script>
-<script src="core.js"></script>
-<script src="app.js"></script>
+<div id="decir" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

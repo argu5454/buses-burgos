@@ -1,275 +1,296 @@
-'use strict';
-const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const hhmm = s => { s = ((s % 86400) + 86400) % 86400; return String(Math.floor(s / 3600)).padStart(2, '0') + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0'); };
-const mins = s => Math.max(1, Math.round(s / 60));
-let db, tab = 'buses', picking = null, current = { from: null, to: null }, openStop = null;
-const store = {
-  get() { try { return JSON.parse(localStorage.getItem('favs')) || {}; } catch { return {}; } },
-  set(v) { try { localStorage.setItem('favs', JSON.stringify(v)); } catch { say('No se ha podido guardar'); } }
+import { creaMapa } from './mapa.js'; import { lee, guarda } from './almacen.js'; import { h, mete, icono, tira, chapa } from './piezas.js';
+
+// ================================================================ lo que se recuerda
+const COLORES = { mora: ['#8e2a5b', '#f08db9', 'Mora'], violeta: ['#6a3fb5', '#b99cf5', 'Violeta'], mar: ['#14638f', '#7cc4ee', 'Mar'], pino: ['#1f6b4a', '#7fd3a8', 'Pino'], teja: ['#b0431e', '#f5a583', 'Teja'] };
+const DE_SERIE = { lineas: [], paradas: [], sitios: [], recientes: [], gusto: 0, color: 'mora', tema: 'auto', voz: true, ubica: false, buses: true, avisos: true, camaras: false, vistos: [] }; let yo = { ...DE_SERIE };
+const salva = () => { guarda('yo', JSON.parse(JSON.stringify(yo))); motor('yo', { lineas: yo.lineas, sitios: yo.sitios }); };
+/** Lo guardado se repasa antes de usarlo: puede venir de una versión anterior o haberse estropeado. */
+function repasa(v) { const o = { ...DE_SERIE }, ss = l => (Array.isArray(l) ? l : []).filter(s => s && typeof s.nombre === 'string' && Math.abs(s.lat) < 90 && Math.abs(s.lon) < 180).slice(0, 40).map(s => ({ nombre: s.nombre.slice(0, 60), lat: +s.lat, lon: +s.lon, ...(['casa', 'trabajo'].includes(s.tipo) ? { tipo: s.tipo } : {}) })); if (!v || typeof v !== 'object') return o; o.lineas = (Array.isArray(v.lineas) ? v.lineas : []).filter(x => /^[0-9A-Z]{1,4}$/.test(x)); o.paradas = (Array.isArray(v.paradas) ? v.paradas : []).filter(x => /^\d{1,5}$/.test(x)); o.sitios = ss(v.sitios); o.recientes = ss(v.recientes); o.vistos = (Array.isArray(v.vistos) ? v.vistos : []).filter(x => typeof x === 'string').slice(-60); if ([0, 1, 2].includes(v.gusto)) o.gusto = v.gusto; if (Object.hasOwn(COLORES, v.color)) o.color = v.color; if (['auto', 'claro', 'oscuro'].includes(v.tema)) o.tema = v.tema; for (const k of ['voz', 'ubica', 'buses', 'avisos', 'camaras']) if (typeof v[k] === 'boolean') o[k] = v[k]; return o; }
+
+// ================================================================ el motor, en su hilo
+let hilo, nq = 0; const espera = new Map(), oye = {};
+const motor = (q, d) => new Promise((si, no) => { const n = ++nq; espera.set(n, [si, no]); hilo.postMessage({ n, q, d }); });
+function arrancaMotor() { hilo = new Worker(new URL('./trabajador.js', import.meta.url), { type: 'module' }); hilo.onmessage = ({ data: m }) => { if (m.ev) { oye[m.ev]?.(m.d); return; } const e = espera.get(m.n); if (!e) return; espera.delete(m.n); if (m.mal !== undefined) e[1](new Error(m.mal)); else e[0](m.o); }; hilo.onerror = () => decir('Algo ha fallado al calcular. Cierra la app y vuelve a abrirla.'); }
+
+// ================================================================ datos
+let H = null /* líneas, paradas */, calle = new Set(), calles = false, avance = 0, A = [] /* avisos */, K = null /* cámaras */, pos = null, fallo = '';
+const linea = i => H.lineas[i], parada = i => H.paradas[i], sinTilde = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const metros = (a, b) => { const k = Math.PI / 180, x = (b.lon - a.lon) * k * Math.cos((a.lat + b.lat) / 2 * k), y = (b.lat - a.lat) * k; return Math.hypot(x, y) * 6371008; };
+const dist = m => m >= 950 ? (Math.round(m / 100) / 10).toLocaleString('es') + ' km' : Math.max(10, Math.round(m / 10) * 10) + ' m';
+const hora = t => new Date(t).toLocaleTimeString('es-ES', { hour: 'numeric', minute: '2-digit', timeZone: 'Europe/Madrid' });
+const dura = ms => { const m = Math.max(1, Math.round(ms / 60000)); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + m % 60 + ' min' : ''); };
+const enTotal = ms => ms < 45000 ? 'Ahora' : ms < 3600000 ? dura(ms) : hora(Date.now() + ms);
+const letraDe = c => { const n = parseInt(c.slice(1), 16), f = v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }, L = .2126 * f(n >> 16) + .7152 * f(n >> 8 & 255) + .0722 * f(n & 255); return L > .36 ? '#2b1b3d' : '#ffffff'; };
+const mayus = s => s && s[0].toUpperCase() + s.slice(1); const lista = l => l.length < 2 ? l.join('') : l.slice(0, -1).join(', ') + ' y ' + l[l.length - 1];
+
+// ================================================================ estructura
+const $ = s => document.querySelector(s), raiz = document.documentElement; let mapa; const hoja = $('#hoja'), cabeza = $('#cabeza'), cuerpo = $('#cuerpo'), pie = $('#pie'), barra = $('#barra'), lado = $('#lado'), chivato = $('#chivato');
+let decirT = 0; function decir(t, accion) { const e = $('#decir'); e.replaceChildren(); mete(e, [h('span', t), accion ? h('button', { toca: () => { e.hidden = true; accion[1](); } }, accion[0]) : null]); e.hidden = false; clearTimeout(decirT); decirT = setTimeout(() => { e.hidden = true; }, accion ? 9000 : 4200); }
+const oscuroYa = matchMedia('(prefers-color-scheme: dark)'), esOscuro = () => yo.tema === 'oscuro' || yo.tema === 'auto' && oscuroYa.matches;
+function viste() { const o = esOscuro(), [c, d] = COLORES[yo.color]; raiz.dataset.tema = o ? 'oscuro' : 'claro'; raiz.style.setProperty('--acento', o ? d : c); raiz.style.setProperty('--boton', c); for (const m of document.querySelectorAll('meta[name=theme-color]')) m.content = o ? '#1d1528' : '#f5f1f8'; mapa?.tema(o); mapa?.acento(c); }
+
+// ---------------------------------------------------------------- la hoja de abajo
+const Hoja = { alto: 0, en: 'medio', y: 0,
+  tope() { return innerHeight - this.sobra(); }, sobra() { return barra.hidden ? 0 : barra.offsetHeight; },
+  altura(d) { const t = this.tope(), min = cabeza.offsetHeight + (pie.hidden ? 0 : pie.offsetHeight) + 18; if (d === 'bajo') return Math.min(t * .5, Math.max(min, 96)); if (d === 'medio') return Math.max(min + 90, Math.round(t * .5)); if (d === 'justo') return Math.min(t - margenAlto(), min + contenido()); return t - margenAlto(); },
+  pon(d, ya) { this.en = d; this.fija(this.altura(d), !ya); }, fija(a, suave) { this.alto = a; hoja.classList.toggle('suave', !!suave); hoja.style.setProperty('--alto', a + 'px'); hoja.dataset.en = this.en; lado.style.setProperty('--sobre', a + this.sobra() + 'px'); mapa?.relleno({ bottom: a + this.sobra(), top: margenAlto() }); } };
+const contenido = () => { const u = cuerpo.lastElementChild; return u ? u.offsetTop + u.offsetHeight - cuerpo.offsetTop + 22 : 0; };
+const margenAlto = () => parseFloat(getComputedStyle(raiz).getPropertyValue('--arriba')) + 12 || 12;
+{ let y0 = 0, a0 = 0, va = false, puede = false, t0 = 0, ult = 0, antes = 0;
+  const empieza = (y, e) => { y0 = ult = antes = y; t0 = performance.now(); a0 = Hoja.alto; va = false; puede = cabeza.contains(e.target) || cuerpo.scrollTop <= 0; if (e.target.closest('input, .corre, select')) puede = false; };
+  const mueve = (y, e) => { const d = y - y0; if (!va) { if (!puede || Math.abs(d) < 7) return; const dentro = cuerpo.contains(e.target); if (dentro && d < 0 && (Hoja.en === 'alto' || Hoja.en === 'justo')) { puede = false; return; } if (dentro && d > 0 && cuerpo.scrollTop > 0) { puede = false; return; } va = true; } e.preventDefault?.(); antes = ult; ult = y; Hoja.fija(Math.max(90, Math.min(Hoja.altura('alto'), a0 - d)), false); };
+  const acaba = () => { if (!va) return; va = false; const v = ult - antes, a = Hoja.alto, l = ['bajo', 'medio', 'alto'], hs = l.map(d => Hoja.altura(d)); let i = hs.reduce((m, x, k) => Math.abs(x - a) < Math.abs(hs[m] - a) ? k : m, 0); if (Math.abs(v) > 4) i = v < 0 ? hs.findIndex(x => x > a - 4) : hs.findLastIndex(x => x < a + 4); if (i < 0) i = v < 0 ? 2 : 0; Hoja.pon(l[i]); };
+  hoja.addEventListener('touchstart', e => { if (e.touches.length === 1) empieza(e.touches[0].clientY, e); }, { passive: true }); hoja.addEventListener('touchmove', e => mueve(e.touches[0].clientY, e), { passive: false }); hoja.addEventListener('touchend', acaba); hoja.addEventListener('touchcancel', acaba);
+  $('#asa').addEventListener('click', () => Hoja.pon(Hoja.en === 'alto' ? 'medio' : Hoja.en === 'medio' ? 'alto' : 'medio')); }
+
+// ---------------------------------------------------------------- vistas
+/** Cada vista devuelve { cabeza, cuerpo, pie, alto, lineas (las que se ven en el mapa), cada: [ms, qué], sale }. */
+let pila = [{ v: 'ir' }], actual = null, turno = 0; const reloj = { t: 0 };
+function abre(v, d, { alto } = {}) { const a = pila[pila.length - 1]; a.y = cuerpo.scrollTop; a.alto = Hoja.en; pila.push({ v, d }); pinta({ alto, nueva: true }); }
+function atras() { if (pila.length > 1) { pila.pop(); pinta({ vuelve: true }); } else pinta({}); }
+function raizEn(v) { pila = [{ v }]; pinta({ nueva: true }); }
+function repinta() { pinta({ igual: true }); }
+function pinta({ alto, nueva, vuelve, igual } = {}) {
+  const p = pila[pila.length - 1], y = igual ? cuerpo.scrollTop : vuelve ? p.y || 0 : 0; if (!igual) { actual?.sale?.(); turno++; } clearInterval(reloj.t); const o = VISTAS[p.v](p.d, p) || {}; actual = o; const raizV = pila.length === 1; barra.hidden = !raizV; for (const b of barra.children) b.setAttribute('aria-current', b.dataset.v === p.v ? 'page' : 'false');
+  cabeza.replaceChildren(); mete(cabeza, [o.cabeza]); cuerpo.replaceChildren(); mete(cuerpo, [o.cuerpo]); pie.hidden = !o.pie; pie.replaceChildren(); if (o.pie) mete(pie, [o.pie]); cuerpo.scrollTop = y;
+  const d = igual ? Hoja.en : vuelve ? p.alto || o.alto || 'medio' : alto || o.alto || 'medio'; if (!igual || d === 'justo') Hoja.pon(d); if (!igual) { enMapa(o); if (nueva) (cabeza.querySelector('input[type=search]') || hoja.querySelector('h2'))?.focus({ preventScroll: true }); /* dentro del toque: si no, el iPhone no saca el teclado */ } if (o.cada) reloj.t = setInterval(() => { if (!document.hidden) o.cada[1](); }, o.cada[0]); ponLado();
+}
+const vivo = f => { const t = turno; return x => { if (t === turno) f(x); }; };
+/** Qué se ve en el mapa con esta vista. */
+let filtro = null; function enMapa(o) { const antes = String(filtro); filtro = o.lineas || null; if (!o.dejaRuta) { mapa.ruta(null); } if (!o.camino) mapa.linea(null); else mapa.linea(o.camino, o.color); mapa.marcas(o.marcas); mapa.resalta(o.resalta || null); if (String(filtro) !== antes) pideBuses(); }
+const cab = (t, { sub, izq, der, solo } = {}) => h('div.cab', solo ? null : h('button.redondo', { toca: atras, 'aria-label': 'Volver' }, icono('atras')), izq, h('div.cab-t', h('h2', { tabIndex: -1 }, t), sub ? h('p', sub) : null), der);
+const fila = (ic, t, sub, toca, der) => h('div.fila', { toca }, ic, h('div.fila-t', h('b', t), sub ? h('small', sub) : null), der === undefined ? icono('sigue', { tam: 18 }) : der);
+const punta = (n, cl = '') => h('span.punta' + cl, icono(n, { tam: 20 })), titulo = t => h('h3', t), nota = (...t) => h('p.nota', ...t), vacio = (n, t, ...mas) => h('div.vacio', icono(n, { tam: 34 }), h('p', t), ...mas);
+const boton = (t, toca, cl = '', ic) => h('button.boton' + cl, { toca }, ic ? icono(ic, { tam: 20 }) : null, t);
+const estrella = (si, toca, que) => { const b = h('button.redondo.estrella', { 'aria-pressed': String(si), 'aria-label': (si ? 'Quitar de ' : 'Guardar en ') + que }, icono('estrella', { lleno: si })); b.addEventListener('click', () => { const s = toca(); b.setAttribute('aria-pressed', String(s)); b.replaceChildren(icono('estrella', { lleno: s })); }); return b; };
+const guardaLinea = c => { const i = yo.lineas.indexOf(c); if (i < 0) yo.lineas.push(c); else yo.lineas.splice(i, 1); salva(); return i < 0; }, guardaParada = n => { const i = yo.paradas.indexOf(n); if (i < 0) yo.paradas.push(n); else yo.paradas.splice(i, 1); salva(); ponParadas(); return i < 0; };
+
+// ================================================================ llegadas a una parada
+const llegadas = new Map(); const pidiendo = new Map();
+function pideParada(i, deprisa) { if (pidiendo.has(i)) return pidiendo.get(i); const p = motor('parada', { i, deprisa }).then(o => { if (o) { o.t = Date.now(); llegadas.set(i, o); } return o; }).catch(() => null).finally(() => pidiendo.delete(i)); pidiendo.set(i, p); return p; }
+function llegadaFila(x, t) {
+  const l = linea(x.linea), ms = x.seg * 1000 - (Date.now() - t), ya = x.directo && ms < 45000; if (ms < -40000) return null;
+  return h('div.llega' + (x.directo ? '.directo' : ''), { toca: () => abre('linea', { i: x.linea, destino: x.destino }) }, chapa(l), h('div.llega-t', h('b', x.destino), x.directo ? x.faltan && !ya ? h('div.llega-tira', tira(x.faltan, l.color), h('small', x.faltan === 1 ? 'viene hacia aquí' : 'a ' + x.faltan + ' paradas')) : ya ? h('small', 'Está llegando') : h('small', 'En directo') : h('small', 'Según el horario, puede variar')), h('strong', enTotal(ms)));
+}
+function llegadasDe(i, n) { const o = llegadas.get(i); if (!o) return [h('div.carga'), h('div.carga')]; const l = o.l.map(x => llegadaFila(x, o.t)).filter(Boolean).slice(0, n); return [!o.vivo ? h('p.ojo', 'El Ayuntamiento no contesta: estas son las horas del horario.') : null, l.length ? l : h('p.nota', 'No viene ningún autobús en las próximas horas.')]; }
+/** Una parada con sus próximos autobuses, que se refresca sola. */
+function ficha(i, n, m) { const p = parada(i), c = h('div.ficha-l', llegadasDe(i, n)); const e = h('section.ficha', { 'data-parada': i, 'data-n': n }, h('div.ficha-c', { toca: () => abre('parada', { i }) }, h('b', p.nombre), h('small', m !== undefined ? 'a ' + dist(m) : 'Parada ' + p.num), icono('sigue', { tam: 18 })), c); return e; }
+function refrescaFichas() { for (const e of cuerpo.querySelectorAll('[data-parada]')) { const i = +e.dataset.parada, n = +e.dataset.n, c = e.querySelector('.ficha-l'); const pon = () => { if (c.isConnected) { c.replaceChildren(); mete(c, llegadasDe(i, n)); } }; if (llegadas.has(i)) pon(); const v = llegadas.get(i); if (!v || Date.now() - v.t > 18000) pideParada(i, true).then(pon); } }
+const cercanas = n => !pos ? [] : H.paradas.map(p => [metros(pos, p), p.i]).filter(x => x[0] < 1500).sort((a, b) => a[0] - b[0]).slice(0, n);
+
+// ================================================================ vistas: ir
+const signoSitio = s => s.tipo === 'casa' ? 'casa' : s.tipo === 'trabajo' ? 'trabajo' : 'estrella';
+const irA = s => { R.a = s; if (!R.de && !pos && !yo.ubica) R.de = null; R.modo = 0; R.cuando = null; limpia(); abre('ruta', null); };
+const VISTAS = {
+  ir() {
+    const o = [], sitios = h('div.corre.sitios'); for (const [t, n] of [['casa', 'Casa'], ['trabajo', 'Trabajo']]) { const s = yo.sitios.find(x => x.tipo === t); sitios.append(h('button.pastilla' + (s ? '' : '.falta'), { toca: () => s ? irA(s) : abre('busca', { para: 'guardar', tipo: t, nombre: n }) }, icono(t, { tam: 19 }), s ? n : 'Poner ' + n.toLowerCase())); } for (const s of yo.sitios) if (!s.tipo) sitios.append(h('button.pastilla', { toca: () => irA(s) }, icono('estrella', { tam: 18 }), s.nombre));
+    if (!H) o.push(h('div.prepara', h('i.gira'), h('p', fallo || prepara || 'Preparando los horarios…'), fallo ? boton('Probar otra vez', () => { fallo = ''; motor('refresca'); repinta(); }, '.suave') : null));
+    else {
+      const toca = A.filter(a => a.por && !yo.vistos.includes(a.id)); for (const a of toca.slice(0, 2)) o.push(h('div.afecta', { toca: () => abre('aviso', { id: a.id }) }, icono('alerta', { tam: 22 }), h('div', h('b', a.por), h('small', a.titulo + '. ' + mayus(a.cuando))), icono('sigue', { tam: 18 })));
+      const c = cercanas(3); if (c.length) o.push(titulo('Cerca de ti'), c.map(([m, i], k) => ficha(i, k ? 2 : 3, m))); else if (!pos) o.push(h('div.ubica', h('p', yo.ubica ? 'Buscando dónde estás…' : 'Con tu ubicación te enseño los autobuses de la parada que tengas más cerca.'), yo.ubica ? null : boton('Usar mi ubicación', () => ubica(true), '.suave', 'yo')));
+      const mias = yo.paradas.map(n => H.paradas.find(p => '' + p.num === n)).filter(p => p && !c.some(x => x[1] === p.i)); if (mias.length) o.push(titulo('Tus paradas'), mias.map(p => ficha(p.i, 3))); if (yo.recientes.length) o.push(titulo('Últimos sitios'), yo.recientes.slice(0, 4).map(s => fila(punta('reloj'), s.nombre, null, () => irA(s))));
+      if (!calles && avance) o.push(nota(`Aprendiendo las calles de Burgos (solo la primera vez): ${Math.round(avance * 100)} %`));
+    }
+    setTimeout(refrescaFichas); return { cabeza: [h('button.busca', { toca: () => abre('busca', { para: 'ir' }, { alto: 'alto' }) }, icono('buscar'), '¿A dónde vas?'), sitios], cuerpo: o, cada: [5000, refrescaFichas] };
+  },
+
+  // -------------------------------------------------------------- buscador
+  busca(d) {
+    const e = h('input', { type: 'search', placeholder: d.para === 'de' ? '¿De dónde sales?' : d.para === 'guardar' ? `¿Dónde está ${d.nombre === 'Trabajo' ? 'tu trabajo' : d.nombre === 'Casa' ? 'tu casa' : 'el sitio'}?` : 'Calle, sitio o número de parada', enterkeyhint: 'search', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false', 'aria-label': 'Buscar', value: d.q || '' }), res = h('div.res'); let n = 0, espera2 = 0;
+    const elige = s => { const v = { nombre: s.nombre, lat: s.lat, lon: s.lon }; if (d.para === 'guardar') { yo.sitios = yo.sitios.filter(x => !d.tipo || x.tipo !== d.tipo); yo.sitios.push({ ...v, nombre: d.tipo ? d.nombre : v.nombre, ...(d.tipo ? { tipo: d.tipo } : {}) }); salva(); pila.pop(); pinta({ vuelve: true }); decir(d.tipo ? d.nombre + ', guardada en ' + v.nombre : v.nombre + ', guardado'); return; }
+      if (!s.guardado && !s.yo) { yo.recientes = [v, ...yo.recientes.filter(x => metros(x, v) > 40)].slice(0, 12); salva(); } pila.pop(); if (d.para === 'ir') { irA(v); return; } if (d.para === 'de') R.de = s.yo ? null : v; else R.a = v; limpia(); pinta({}); };
+    const opcion = (ic, s, sub) => fila(punta(ic, s.guardado ? '.color' : ''), s.nombre, sub, () => elige(s));
+    const mira = async () => { const q = e.value.trim(), k = ++n; d.q = q; const o = [], l = sinTilde(q); if (d.para !== 'guardar') for (const s of yo.sitios) if (!q || sinTilde(s.nombre).includes(l)) o.push(opcion(signoSitio(s), { ...s, guardado: true }));
+      if (!q) { if (d.para === 'de') o.unshift(fila(punta('yo', '.azul'), 'Mi ubicación', null, () => elige({ yo: true, nombre: 'Mi ubicación' }))); if (d.para !== 'guardar') for (const s of yo.recientes) o.push(opcion('reloj', s)); o.push(fila(punta('punto'), 'Elegir en el mapa', 'Mantén pulsado el sitio que quieras', () => { Hoja.pon('bajo'); e.blur(); decir('Mantén el dedo sobre el sitio del mapa.'); })); res.replaceChildren(); mete(res, o); return; }
+      const r = await motor('busca', { q }).catch(() => ({ o: [] })); if (k !== n) return; for (const x of r.o) o.push(opcion(x.tipo === 'parada' ? 'bus' : x.tipo === 'pueblo' ? 'casa' : x.tipo === 'sitio' ? 'estrella' : 'punto', x, x.tipo === 'parada' ? x.sub + (H ? ', líneas ' + lista(parada(x.i).lineas.map(i => linea(i).corta)) : '') : x.sub || { calle: 'Calle', pueblo: 'Barrio o pueblo' }[x.tipo] || CLASES[x.clase] || 'Sitio'));
+      if (!r.calles) o.push(nota('Todavía estoy aprendiendo las calles. Dentro de un momento saldrán más.')); if (q.length > 2) o.push(fila(punta('buscar'), `Buscar el portal exacto de «${q}»`, 'Pregunta al buscador oficial del Instituto Geográfico Nacional', async () => { const b = await motor('portal', { q }).catch(() => null); if (k !== n) return; if (!b || !b.length) { decir(b ? 'No encuentro esa dirección.' : 'El buscador de direcciones no contesta.'); return; } res.replaceChildren(); mete(res, b.map(x => opcion('punto', x, x.sub))); })); res.replaceChildren(); mete(res, o); };
+    e.addEventListener('input', () => { clearTimeout(espera2); espera2 = setTimeout(mira, 130); }); e.addEventListener('keydown', x => { if (x.key === 'Enter') e.blur(); }); mira();
+    return { cabeza: h('div.cab', h('button.redondo', { toca: atras, 'aria-label': 'Volver' }, icono('atras')), h('label.campo', icono('buscar', { tam: 20 }), e)), cuerpo: res, alto: 'alto', punto: elige };
+  },
+
+  // -------------------------------------------------------------- resultados de la ruta
+  ruta() {
+    const cual = (letra, t, para) => h('button.extremo', { toca: () => abre('busca', { para }, { alto: 'alto' }) }, h('i.bola' + (para === 'de' ? '.ini' : '')), h('span', t)); const o = [], r = R.res;
+    const c = [h('div.viajecab', h('button.redondo', { toca: () => { R.de = null; pila = [{ v: 'ir' }]; pinta({ nueva: true }); }, 'aria-label': 'Cerrar la ruta' }, icono('cerrar')), h('div.extremos', cual('A', R.de ? R.de.nombre : 'Mi ubicación', 'de'), cual('B', R.a?.nombre ?? 'Elige a dónde vas', 'a')), h('button.redondo', { 'aria-label': 'Cambiar salida y llegada', toca: () => { const s = R.de || (pos ? { nombre: 'Donde estaba', lat: pos.lat, lon: pos.lon } : null); if (!s) { decir('Elige primero de dónde sales.'); return; } R.de = R.a; R.a = s; limpia(); pinta({}); } }, icono('cambiar'))),
+      h('div.corre', h('button.pastilla', { toca: () => abre('cuando', null) }, icono('reloj', { tam: 18 }), R.modo === 0 ? 'Salir ahora' : (R.modo === 1 ? 'Salir ' : R.modo === 2 ? 'Llegar ' : 'Últimos, ') + diaHora(R.cuando, R.modo === 3), icono('abajo', { tam: 16 })), ['Mejor ruta', 'Andar menos', 'Menos transbordos'].map((t, i) => h('button.pastilla', { 'aria-pressed': String(yo.gusto === i), toca: () => { yo.gusto = i; salva(); limpia(); repinta(); } }, t)))];
+    if (R.mal) o.push(vacio('alerta', R.mal, boton('Probar otra vez', () => { limpia(); repinta(); }, '.suave'))); else if (!r) o.push(h('p.nota', R.espera || (R.modo === 0 ? 'Mirando dónde están los autobuses…' : 'Buscando la mejor forma de ir…')), h('div.carga.alta'), h('div.carga.alta'), h('div.carga.alta'));
+    else {
+      if (r.hoy && !r.vivo) o.push(h('p.ojo', 'Sin datos en directo. Estas horas son las del horario oficial: el autobús puede haber pasado ya.')); for (const p of r.pegas) o.push(h('p.ojo', p));
+      if (r.sinHorario) o.push(vacio('reloj', 'No hay horarios publicados para ese día. Llegan hasta el ' + r.hasta + '.')); else {
+        if (!r.viajes.length) o.push(vacio('bus', R.modo === 2 ? 'Ningún autobús te deja allí a tiempo. Prueba a llegar un poco más tarde.' : r.andando >= 0 && r.andando < 2500 ? 'Andando llegas antes que en autobús.' : 'Ya no hay autobuses que te sirvan a esa hora.')); let duda = false; for (const v of r.viajes) { if (v.dudoso && !duda) { duda = true; o.push(h('p.ojo', 'Sin confirmar: según el horario deberían venir, pero no se ven en directo.')); } o.push(tarjeta(v, r)); }
+        if (r.andando >= 0) o.push(h('div.apie', icono('andar'), h('span', 'Andando, ' + dura(r.pie * 1000)), h('small', dist(r.andando)))); if (r.manana.length) o.push(titulo('Mañana, los primeros'), r.manana.map(v => tarjeta(v, r)));
+        if (r.viajes.length) o.push(nota(r.vivo ? (r.aojo ? 'El Ayuntamiento no contesta en alguna parada: esas horas salen de por dónde iban los autobuses a las ' : 'Comprobado con los autobuses en directo a las ') + hora(r.t) + '. ' + (R.modo === 0 ? 'Se actualiza solo. ' : '') : '', 'Los tiempos andando son aproximados.')); } }
+    if (!r && !R.mal && !R.espera) setTimeout(calcula); const v = r?.viajes[0]; return { cabeza: c, cuerpo: o, lineas: v ? lineasDe(r) : null, dejaRuta: true, marcas: marcasRuta(), cada: [25000, () => { if (R.modo === 0 && R.res) calcula(true); else if (R.res) repinta(); }] };
+  },
+  cuando() {
+    const v = { modo: R.modo, t: R.cuando ?? Math.ceil(Date.now() / 300000) * 300000 }, e = h('input.fecha', { type: 'datetime-local', value: aLocal(v.t), 'aria-label': 'Día y hora' }), d = h('input.fecha', { type: 'date', value: aLocal(v.t).slice(0, 10), 'aria-label': 'Día' }), dentro = h('div'), seg = h('div.segmento');
+    const pon = () => { seg.replaceChildren(); mete(seg, ['Ahora', 'Salir', 'Llegar', 'Últimos'].map((t, i) => h('button', { 'aria-pressed': String(v.modo === i), toca: () => { v.modo = i; pon(); } }, t))); dentro.replaceChildren(); mete(dentro, [v.modo === 0 ? nota('Con los autobuses que hay ahora mismo en la calle.') : v.modo === 3 ? [nota('Los últimos autobuses de ese día para volver.'), d] : [nota(v.modo === 1 ? 'Quiero salir a partir de esta hora.' : 'Quiero estar allí antes de esta hora.'), e]]); }; pon();
+    return { cabeza: cab('¿Cuándo vas?'), cuerpo: [seg, dentro], pie: boton('Buscar', () => { R.modo = v.modo; const t = v.modo === 3 ? deLocal((d.value || aLocal(Date.now()).slice(0, 10)) + 'T12:00') : deLocal(e.value); if (v.modo && !t) { decir('Elige el día y la hora.'); return; } R.cuando = v.modo ? t : null; limpia(); atras(); }, '.fuerte'), alto: 'medio', dejaRuta: true, marcas: marcasRuta() };
+  },
+  viaje(d) {
+    const v = d.v, r = R.res, o = [], hoy = r?.vivo && r.viajes.includes(v); for (const p of v.pegas) o.push(h('div.afecta', { toca: () => abre('aviso', { id: p.id }) }, icono('alerta', { tam: 22 }), h('div', h('small', p.texto)), icono('sigue', { tam: 18 }))); o.push(pasos(v, hoy)); mapa.ruta(v, i => linea(i).color); if (!d.visto) { d.visto = true; setTimeout(() => mapa.encuadra(v.tramos.flatMap(t => t.camino.flat())), 60); }
+    return { cabeza: cab(dura(v.llega - v.sale), { sub: `Sales a las ${hora(v.sale)} y llegas a las ${hora(v.llega)}` }), cuerpo: o, pie: boton('Empezar', () => empieza(v), '.fuerte', 'yo'), lineas: v.tramos.flatMap(t => t.pie ? [] : t.iguales), dejaRuta: true, marcas: [...marcasRuta(), ...v.tramos.filter(t => !t.pie).flatMap(t => [{ donde: t.de.donde, icono: 'p-anillo' }, { donde: t.a.donde, icono: 'p-anillo' }])], cada: [25000, () => { if (R.modo === 0 && R.res) calcula(true); else repinta(); }] };
+  },
+
+  // -------------------------------------------------------------- guía
+  guia() {
+    const g = G.e, v = G.v; if (!g) return { cabeza: cab('Preparando la guía…', { solo: true }), cuerpo: null }; const l = g.linea >= 0 ? linea(g.linea) : null, t = v.tramos[g.tramo], que = g.que, o = [];
+    if (que === 1 && t && t.estado === 1 && t.faltan >= 0) o.push(h('div.guia-tira', tira(t.faltan + 1, l.color), h('small', t.faltan === 0 ? 'Viene hacia tu parada' : `A ${t.faltan + 1} paradas de ti`))); for (const p of G.pegas) o.push(h('p.ojo', p)); if (G.pegas.length || g.evento === 6 || G.perdido) o.push(boton('Buscar otra ruta desde aquí', () => { const a = R.a; acabaGuia(); R.de = null; R.a = a; R.modo = 0; limpia(); pila = [{ v: 'ir' }, { v: 'ruta' }]; pinta({ nueva: true }); }, '.suave', 'cambiar'));
+    if (que === 2 && g.quedan > 1) o.push(nota(sigueTexto(v, g))); else if (que !== 3 && que !== 2) o.push(nota(sigueTexto(v, g))); if (!G.gps) o.push(h('p.ojo', 'Sin tu ubicación voy solo por la hora. Pasa de paso con las flechas.')); if (!G.pantalla) o.push(nota('Deja la pantalla encendida: si se apaga, el iPhone no me deja avisarte.'));
+    const signo = que === 0 ? punta('andar', '.grande') : que === 3 ? punta('meta', '.grande.color') : chapa(l, 'grande');
+    return { cabeza: [h('div.progreso', { 'aria-hidden': 'true' }, g.pasos.map((p, i) => h('i' + (i < g.paso ? '.hecho' : i === g.paso ? '.va' : ''), { css: { '--c': p.que === 0 || p.que === 3 ? 'var(--suave)' : linea(p.linea).color, '--n': p.que === 1 ? 1 : 2 } }))), h('div.guia', signo, h('div', { 'aria-live': 'polite' }, h('h2', { tabIndex: -1 }, g.titulo), h('p' + (que === 1 && t.estado !== 0 ? '.verde' : ''), g.detalle)))], cuerpo: o,
+      pie: h('div.mandos', h('button.redondo', { toca: () => pasa(-1), 'aria-label': 'Paso anterior', disabled: g.paso === 0 }, icono('atras')), h('button.redondo', { toca: () => { yo.voz = !yo.voz; salva(); if (yo.voz) habla('Voz activada'); else speechSynthesis?.cancel(); repinta(); }, 'aria-label': yo.voz ? 'Quitar la voz' : 'Poner la voz' }, icono(yo.voz ? 'suena' : 'calla')), boton(que === 3 ? 'Hecho' : 'Terminar', () => { acabaGuia(); atras(); }, que === 3 ? '.fuerte' : '.suave'), h('button.redondo', { toca: () => pasa(1), 'aria-label': 'Paso siguiente', disabled: g.paso >= g.total - 1 }, icono('sigue'))), alto: 'justo', lineas: v.tramos.flatMap(x => x.pie ? [] : x.iguales), dejaRuta: true, marcas: [...marcasRuta(), ...v.tramos.filter(x => !x.pie).flatMap(x => [{ donde: x.de.donde, icono: 'p-anillo' }, { donde: x.a.donde, icono: 'p-anillo' }])], resalta: l && g.coche ? l.codigo + '-' + g.coche : null };
+  },
+
+  // -------------------------------------------------------------- paradas
+  paradas() {
+    if (!H) return VISTAS.ir(); const c = cercanas(8), mias = yo.paradas.map(n => H.paradas.find(p => '' + p.num === n)).filter(Boolean), o = []; if (mias.length) o.push(titulo('Tus paradas'), mias.map(p => ficha(p.i, 3, pos ? metros(pos, p) : undefined))); if (c.length) o.push(titulo('Cerca de ti'), c.filter(x => !mias.some(p => p.i === x[1])).map(([m, i]) => fila(punta('bus'), parada(i).nombre, ['a ' + dist(m)], () => abre('parada', { i }), h('div.chapas', parada(i).lineas.slice(0, 5).map(x => chapa(linea(x), 'mini')))))); else if (!yo.ubica) o.push(h('div.ubica', h('p', 'Con tu ubicación salen aquí las paradas que tienes cerca.'), boton('Usar mi ubicación', () => ubica(true), '.suave', 'yo')));
+    if (!mias.length) o.push(nota('Toca una parada en el mapa y guárdala con la estrella: saldrá aquí con sus próximos autobuses.')); setTimeout(refrescaFichas); return { cabeza: h('button.busca', { toca: () => abre('buscaparada', {}, { alto: 'alto' }) }, icono('buscar'), 'Nombre o número de parada'), cuerpo: o, cada: [5000, refrescaFichas] };
+  },
+  buscaparada(d) {
+    const e = h('input', { type: 'search', placeholder: 'Nombre o número de parada', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false', 'aria-label': 'Buscar parada', value: d.q || '' }), res = h('div.res'); const mira = () => { const q = e.value.trim(), l = sinTilde(q); d.q = q; res.replaceChildren(); if (!q) return; const f = H.paradas.filter(p => ('' + p.num).startsWith(q) || l.length > 1 && l.split(/\s+/).every(x => sinTilde(p.nombre).includes(x))).slice(0, 30); mete(res, f.length ? f.map(p => fila(punta('bus'), p.nombre, 'Parada ' + p.num, () => abre('parada', { i: p.i }), h('div.chapas', p.lineas.slice(0, 5).map(x => chapa(linea(x), 'mini'))))) : nota('No hay ninguna parada que se llame así.')); }; e.addEventListener('input', mira); mira();
+    return { cabeza: h('div.cab', h('button.redondo', { toca: atras, 'aria-label': 'Volver' }, icono('atras')), h('label.campo', icono('buscar', { tam: 20 }), e)), cuerpo: res, alto: 'alto' };
+  },
+  parada(d) {
+    const p = parada(d.i), n = '' + p.num, c = h('div.ficha-l', llegadasDe(d.i, 14)), s = { nombre: p.nombre, lat: p.lat, lon: p.lon }; const pon = () => { c.replaceChildren(); mete(c, llegadasDe(d.i, 14)); }, trae = ya => pideParada(d.i).then(vivo(pon)); trae(); if (!d.visto) { d.visto = true; mapa.ir([p.lon, p.lat], Math.max(15.2, mapa.zoom())); }
+    const o = [h('div.dos', boton('Ir aquí', () => irA(s), '.fuerte', 'meta'), boton('Salir de aquí', () => { R.de = s; abre('busca', { para: 'a' }, { alto: 'alto' }); }, '.suave'))]; for (const a of A) if (a.sinParada.includes(d.i)) o.push(h('div.afecta', { toca: () => abre('aviso', { id: a.id }) }, icono('alerta', { tam: 22 }), h('div', h('b', a.activo ? 'Parada sin servicio' : 'Parada sin servicio próximamente'), h('small', a.titulo + '. ' + mayus(a.cuando))), icono('sigue', { tam: 18 }))); o.push(c, titulo('Horario completo'), h('div.chapas.anchas', p.lineas.map(x => h('button.chapa-b', { toca: () => abre('horas', { i: d.i, linea: x, dia: 0 }) }, chapa(linea(x))))));
+    let k = 0; return { cabeza: cab(p.nombre, { sub: 'Parada ' + n, der: estrella(yo.paradas.includes(n), () => { const si = guardaParada(n); decir(si ? 'Guardada en tus paradas' : 'Quitada de tus paradas'); return si; }, 'tus paradas') }), cuerpo: o, lineas: p.lineas, marcas: [{ donde: [p.lon, p.lat], icono: 'p-parada' }], cada: [1000, () => { k++; if (k % 5 === 0) pon(); if (k % 13 === 0) trae(); }] };
+  },
+  horas(d) {
+    const p = parada(d.i), l = linea(d.linea), c = h('div', h('div.carga'), h('div.carga')); motor('horas', { i: d.i, linea: d.linea, dia: d.dia }).then(vivo(o => { const q = Object.entries(o.o); c.replaceChildren(); mete(c, q.length ? q.map(([t, hs]) => { const por = new Map(); for (const x of hs) { const [a, b] = x.split(':'); if (!por.has(a)) por.set(a, []); por.get(a).push(b); } return [titulo('Hacia ' + t), h('table.horas', h('tbody', [...por].map(([a, b]) => h('tr', h('th', a), h('td', b.map(m => h('span', m)))))))]; }) : nota('Ese día no pasa.')); })).catch(() => {});
+    return { cabeza: [cab('Horario de la ' + l.corta, { sub: p.nombre }), h('div.segmento', ['Hoy', 'Mañana', 'Pasado'].map((t, i) => h('button', { 'aria-pressed': String(d.dia === i), toca: () => { d.dia = i; repinta(); } }, t)))], cuerpo: [c, nota('Es el horario oficial. En la calle los autobuses pueden ir unos minutos antes o después.')], alto: 'alto', marcas: [{ donde: [p.lon, p.lat], icono: 'p-parada' }], lineas: [d.linea] };
+  },
+
+  // -------------------------------------------------------------- líneas
+  lineas() {
+    if (!H) return VISTAS.ir(); const b = l => h('button.linea-b' + (calle.has(l.i) ? '' : '.para'), { toca: () => abre('linea', { i: l.i }) }, chapa(l, 'media'), h('span', l.nombre)), mias = H.lineas.filter(l => yo.lineas.includes(l.codigo)), van = H.lineas.filter(l => !yo.lineas.includes(l.codigo) && calle.has(l.i)), no = H.lineas.filter(l => !yo.lineas.includes(l.codigo) && !calle.has(l.i));
+    return { cabeza: cab('Líneas', { solo: true, der: h('span.cuenta', { id: 'cuenta' }, cuantos()) }), cuerpo: [mias.length ? [titulo('Tus líneas'), h('div.rejilla', mias.map(b))] : null, van.length ? [titulo('En la calle ahora'), h('div.rejilla', van.map(b))] : null, no.length ? [titulo(van.length || mias.length ? 'Ahora no circulan' : 'Todas las líneas'), h('div.rejilla', no.map(b))] : null] };
+  },
+  linea(d) {
+    const l = linea(d.i), c = h('div', h('div.carga'), h('div.carga')), seg = h('div'); const marcas = []; let trae;
+    const pon = o => { d.o = o; if (!o.l.length) { mete(c, [nota('Esta línea no tiene recorridos publicados.')]); return; } if (d.k === undefined) d.k = Math.max(0, d.destino ? o.l.findIndex(x => sinTilde(x.destino) === sinTilde(d.destino)) : 0); const s = o.l[Math.min(d.k, o.l.length - 1)]; seg.replaceChildren(); if (o.l.length > 1) mete(seg, [h('div.segmento.altos', o.l.map((x, k) => h('button', { 'aria-pressed': String(k === d.k), toca: () => { d.k = k; pon(o); dibuja(true); } }, x.destino)))]);
+      const t = !o.hoy ? 'Hoy no circula.' : (s.sig.length ? 'Próximas salidas: ' + lista(s.sig) + '. ' : 'Hoy ya no sale más. ') + (s.cada ? `Cada ${s.cada} min, más o menos. ` : '') + (s.primera ? `De ${s.primera} a ${s.ultima}.` : ''); c.replaceChildren(); mete(c, [h('p.nota', t), h('ol.recorrido', { css: { '--c': l.color } }, s.paradas.map((i, k) => { const bs = s.buses.filter(b => b.en === i); return [bs.map(b => h('li.va', { toca: () => abre('bus', { k: l.codigo + '-' + b.id }) }, h('span.busito', icono('bus', { tam: 17 })), h('b', 'Autobús ' + b.id), icono('sigue', { tam: 16 }))), h('li' + (k === 0 || k === s.paradas.length - 1 ? '.punta-l' : '') + (yo.paradas.includes('' + parada(i).num) ? '.mia' : ''), { toca: () => abre('parada', { i }) }, h('i'), h('span', parada(i).nombre))]; }))]); };
+    const dibuja = encuadra => { const s = d.o?.l[d.k]; if (!s) return; mapa.linea([s.camino], l.color); if (encuadra) mapa.encuadra(s.camino, 26); }; trae = primera => motor('linea', { i: d.i }).then(vivo(o => { pon(o); dibuja(primera); })).catch(() => {}); if (d.o) { pon(d.o); setTimeout(() => dibuja(false)); trae(false); } else trae(true);
+    return { cabeza: [cab(l.nombre, { izq: chapa(l, 'media'), der: estrella(yo.lineas.includes(l.codigo), () => { const si = guardaLinea(l.codigo); decir(si ? 'Línea guardada: te avisaré aquí si cambia' : 'Línea quitada'); return si; }, 'tus líneas') }), seg], cuerpo: c, lineas: [d.i], camino: d.o ? [d.o.l[d.k || 0]?.camino || []] : [[]], color: l.color, cada: [11000, () => trae(false)] };
+  },
+  bus(d) {
+    const cod = d.k.slice(0, d.k.lastIndexOf('-')), l = H.lineas.find(x => x.codigo === cod), c = h('div', h('div.carga')), t = h('h2', { tabIndex: -1 }, l.nombre); const trae = primera => motor('bus', { k: d.k }).then(vivo(o => { if (!o) { c.replaceChildren(); mete(c, [nota('Este autobús ya no se ve en directo. Habrá terminado el recorrido.')]); return; } if (o.destino) t.textContent = 'Hacia ' + o.destino; mapa.linea([o.camino], l.color); if (primera) mapa.ir(o.donde, Math.max(14.6, mapa.zoom())); c.replaceChildren(); mete(c, [o.paradas.length ? h('ol.recorrido', { css: { '--c': l.color } }, o.paradas.slice(0, 25).map((p, k) => h('li' + (k === 0 ? '.sig' : '') + (yo.paradas.includes('' + parada(p.i).num) ? '.mia' : ''), { toca: () => abre('parada', { i: p.i }) }, h('i'), h('span', parada(p.i).nombre), p.en !== null ? h('small', p.en < 45 ? 'ahora' : dura(p.en * 1000)) : null))) : nota('Está terminando el recorrido.'), o.paradas.length ? nota('Los minutos son aproximados. Toca una parada para ver los que da el Ayuntamiento.') : null]); })).catch(() => {}); trae(true);
+    return { cabeza: h('div.cab', h('button.redondo', { toca: atras, 'aria-label': 'Volver' }, icono('atras')), chapa(l, 'media'), h('div.cab-t', t, h('p', 'Autobús ' + d.k.slice(d.k.lastIndexOf('-') + 1))), h('button.redondo', { toca: () => abre('linea', { i: l.i }), 'aria-label': 'Ver la línea entera' }, icono('lineas'))), cuerpo: c, lineas: [l.i], camino: [[]], color: l.color, resalta: d.k, cada: [10000, () => trae(false)] };
+  },
+
+  // -------------------------------------------------------------- avisos y cámaras
+  avisos(d, p) {
+    p.k ??= 0; const o = []; if (p.k === 0) { const grupos = [['Te afectan', a => a.por], ['Ahora en Burgos', a => !a.por && a.fuente !== 'DGT' && a.activo], ['Próximos días', a => !a.por && a.fuente !== 'DGT' && !a.activo], ['Carreteras', a => !a.por && a.fuente === 'DGT']]; for (const [t, f] of grupos) { const l = A.filter(f); if (l.length) o.push(titulo(t), l.map(a => fila(punta(['manifestacion', 'evento'].includes(a.tipo) ? 'campana' : 'alerta', a.activo ? '.ambar' : ''), a.titulo, (a.por ? a.por + '. ' : '') + mayus(a.cuando), () => abre('aviso', { id: a.id })))); } if (!A.length) o.push(vacio('hecho', 'No hay cortes ni desvíos anunciados.')); if (!yo.lineas.length && !yo.sitios.length) o.push(nota('Guarda tus líneas y tus sitios con la estrella y aquí arriba saldrá lo que te afecte.')); }
+    else { if (!K) { o.push(h('div.carga'), h('div.carga')); traeCamaras().then(vivo(repinta)); } else { const c = mapa.centro(), cerca = k => metros({ lon: c[0], lat: c[1] }, { lon: k.donde[0], lat: k.donde[1] }), f = (t, l, ic) => l.length ? [titulo(t), l.map(k => fila(punta(ic || 'camara'), k.nombre, k.nota || null, () => abre('camara', { id: k.id })))] : null; o.push(f('Calles de Burgos', K.filter(k => !k.web && !k.dgt)), f('De otras webs', K.filter(k => k.web), 'fuera'), f('Carreteras, de más cerca a más lejos', K.filter(k => k.dgt).sort((a, b) => cerca(a) - cerca(b)))); } }
+    return { cabeza: h('div.segmento', ['Avisos', 'Cámaras'].map((t, i) => h('button', { 'aria-pressed': String(p.k === i), toca: () => { p.k = i; repinta(); cuerpo.scrollTop = 0; } }, t))), cuerpo: o };
+  },
+  aviso(d) {
+    const a = A.find(x => x.id === d.id); if (!a) return { cabeza: cab('Este aviso ya no está'), cuerpo: nota('Se habrá terminado.') }; if (!d.visto) { d.visto = true; if (a.por && !yo.vistos.includes(a.id)) { yo.vistos = [...yo.vistos, a.id].slice(-60); salva(); } const l = a.exacto ? a.corte.flat() : []; if (l.length > 1) setTimeout(() => mapa.encuadra(l, 60), 60); else if (a.donde) mapa.ir(a.donde, 15.5); } const cl = (t, l) => { const x = l.map(c => H.lineas.find(q => q.codigo === c)).filter(Boolean); return x.length ? [titulo(t), h('div.chapas.anchas', x.map(q => h('button.chapa-b', { toca: () => abre('linea', { i: q.i }) }, chapa(q))))] : null; };
+    return { cabeza: cab(a.titulo, { sub: mayus(a.cuando) }), cuerpo: [a.por ? h('p.ojo', a.por) : null, a.texto ? h('p.texto', a.texto) : null, a.corte.length && !a.exacto ? nota('El corte es en un tramo de esa calle: el aviso no dice cuál.') : null, cl('Líneas que se desvían', a.lineas.filter(x => !a.suspendidas.includes(x))), cl('Líneas que no circulan', a.suspendidas), a.sinParada.length ? [titulo('Paradas sin servicio'), a.sinParada.slice(0, 30).map(i => fila(punta('bus'), parada(i).nombre, 'Parada ' + parada(i).num, () => abre('parada', { i })))] : null, a.url ? enlace(a.url, a.fuente === 'DGT' ? 'Ver en la web de la DGT' : a.fuente === 'Ayuntamiento' ? 'Ver en la web del Ayuntamiento' : 'Leer la noticia') : null] };
+  },
+  camara(d) {
+    const k = (K || []).find(x => x.id === d.id); if (!k) { traeCamaras().then(vivo(repinta)); return { cabeza: cab('Cámara'), cuerpo: h('div.carga') }; } if (!d.visto) { d.visto = true; mapa.ir(k.donde, Math.max(13.5, Math.min(15, mapa.zoom()))); } if (k.web) return { cabeza: cab(k.nombre, { sub: k.nota }), cuerpo: [nota('Es de otra web y se ve en su página.'), enlace(k.web, 'Ver la cámara')], marcas: [{ donde: k.donde, icono: 'p-parada' }] };
+    const im = h('img.foto', { alt: 'Imagen de la cámara ' + k.nombre, referrerpolicy: 'no-referrer' }), t = nota('Cargando la imagen…'); const trae = () => { const s = new Image(); s.referrerPolicy = 'no-referrer'; s.onload = vivo(() => { im.src = s.src; }); s.onerror = vivo(() => { t.textContent = 'La cámara no contesta.'; }); s.src = sinCopia(k.dir); motor('foto', { id: k.id, dgt: k.dgt }).then(vivo(o => { t.textContent = o.pie; t.classList.toggle('ojo', o.parada); })).catch(vivo(() => { t.textContent = k.dgt ? 'La DGT publica una foto cada pocos minutos, no vídeo.' : 'El Ayuntamiento publica una foto cada 10 segundos, no vídeo.'; })); }; trae();
+    return { cabeza: cab(k.nombre, { sub: k.dgt ? 'Cámara de la DGT' : 'Cámara del Ayuntamiento' }), cuerpo: [h('div.marco', im), t], marcas: [{ donde: k.donde, icono: 'p-parada' }], cada: [k.dgt ? 60000 : 10000, trae] };
+  },
+
+  // -------------------------------------------------------------- un punto del mapa
+  punto(d) {
+    const s = { nombre: d.nombre || 'Punto del mapa', lat: d.lat, lon: d.lon }, de = yo.sitios.find(x => metros(x, s) < 5); return { cabeza: cab(s.nombre, { sub: pos ? 'a ' + dist(metros(pos, s)) + ' de ti' : null, der: estrella(!!de, () => { const i = yo.sitios.findIndex(x => metros(x, s) < 5); if (i >= 0) { yo.sitios.splice(i, 1); salva(); return false; } abre('nombra', { s }); return true; }, 'tus sitios') }), cuerpo: [h('div.dos', boton('Ir aquí', () => irA(s), '.fuerte', 'meta'), boton('Salir de aquí', () => { R.de = s; abre('busca', { para: 'a' }, { alto: 'alto' }); }, '.suave'))], alto: 'justo', marcas: [{ donde: [d.lon, d.lat], icono: 'p-parada' }] };
+  },
+  nombra(d) { const e = h('input.fecha', { type: 'text', maxlength: 40, value: d.s.nombre, 'aria-label': 'Nombre del sitio', enterkeyhint: 'done' }), ok = tipo => { const n = tipo === 'casa' ? 'Casa' : tipo === 'trabajo' ? 'Trabajo' : e.value.trim().slice(0, 40) || d.s.nombre; yo.sitios = yo.sitios.filter(x => !tipo || x.tipo !== tipo); yo.sitios.push({ nombre: n, lat: d.s.lat, lon: d.s.lon, ...(tipo ? { tipo } : {}) }); salva(); atras(); decir(n + ', guardado'); }; return { cabeza: cab('Guardar sitio'), cuerpo: [e, h('div.dos', boton('Es mi casa', () => ok('casa'), '.suave', 'casa'), boton('Es mi trabajo', () => ok('trabajo'), '.suave', 'trabajo'))], pie: boton('Guardar', () => ok(), '.fuerte'), marcas: [{ donde: [d.s.lon, d.s.lat], icono: 'p-parada' }] }; },
+
+  // -------------------------------------------------------------- ajustes
+  ajustes() {
+    const inter = (t, k, f) => h('label.inter', h('span', t), h('input', { type: 'checkbox', role: 'switch', checked: yo[k], on: { change: e => { yo[k] = e.target.checked; salva(); f?.(); } } }));
+    return { cabeza: cab('Ajustes'), alto: 'alto', cuerpo: [titulo('Color'), h('div.colores', Object.entries(COLORES).map(([k, v]) => h('button', { css: { '--c': v[0] }, 'aria-label': v[2], 'aria-pressed': String(yo.color === k), toca: () => { yo.color = k; salva(); viste(); repinta(); } }))), h('div.segmento', [['auto', 'Automático'], ['claro', 'Claro'], ['oscuro', 'Oscuro']].map(([k, t]) => h('button', { 'aria-pressed': String(yo.tema === k), toca: () => { yo.tema = k; salva(); viste(); repinta(); } }, t))),
+      titulo('En el mapa'), inter('Autobuses', 'buses', pideBuses), inter('Cortes y avisos', 'avisos', ponAvisos), inter('Cámaras', 'camaras', ponCamaras), titulo('Durante el viaje'), inter('Que me hable', 'voz'),
+      titulo('Tus sitios'), yo.sitios.length ? yo.sitios.map(s => h('div.fila', punta(signoSitio(s), '.color'), h('div.fila-t', h('b', s.nombre)), h('button.redondo', { 'aria-label': 'Borrar ' + s.nombre, toca: () => { const i = yo.sitios.indexOf(s); yo.sitios.splice(i, 1); salva(); repinta(); decir(s.nombre + ', borrado', ['Deshacer', () => { yo.sitios.splice(i, 0, s); salva(); repinta(); }]); } }, icono('borrar')))) : nota('Mantén el dedo sobre el mapa y guarda el sitio con la estrella.'), boton('Añadir un sitio', () => abre('busca', { para: 'guardar', nombre: '' }, { alto: 'alto' }), '.suave', 'mas'),
+      yo.recientes.length ? boton('Borrar los últimos sitios buscados', () => { yo.recientes = []; salva(); repinta(); }, '.suave', 'borrar') : null,
+      titulo('Horarios'), nota(H ? 'Publicados hasta el ' + H.hasta + '. Se renuevan solos.' : 'Sin descargar.'), boton('Buscar horarios nuevos', () => { decir('Mirando si hay horarios nuevos…'); motor('horarios').then(n => decir(n ? 'Horarios nuevos, listos.' : 'Los horarios están al día.'), () => decir('No he podido conectar con el Ayuntamiento.')); }, '.suave', 'reloj'),
+      titulo('Tu privacidad'), nota('Las rutas se calculan en tu móvil: tu ubicación, tus sitios y a dónde vas no salen de él. Para saber cuándo pasa un autobús se pregunta por la parada, sin decir quién eres. Solo si pulsas «Buscar el portal exacto», lo que has escrito va al buscador del Instituto Geográfico Nacional.'), titulo('De dónde salen los datos'), nota('Ayuntamiento de Burgos (autobuses, horarios, avisos y cámaras), DGT, IGN-CartoCiudad (CC BY 4.0) y mapa de © OpenStreetMap, OpenMapTiles y OpenFreeMap. No es una app oficial.'), h('p.version', 'Bus Burgos ' + (version || ''), h('button', { toca: () => miraVersion(true) }, 'Buscar versión nueva'))] };
+  },
 };
-const favs = () => Object.assign({ points: [], routes: [], stops: [] }, store.get());
-const edit = fn => { const f = favs(); fn(f); store.set(f); drawFavs(); };
+const CLASES = { hospital: 'Hospital', university: 'Universidad', college: 'Centro de estudios', school: 'Colegio', supermarket: 'Supermercado', restaurant: 'Restaurante', bar: 'Bar', pub: 'Bar', cafe: 'Cafetería', pharmacy: 'Farmacia', bus_station: 'Estación de autobuses', station: 'Estación', museum: 'Museo', theatre: 'Teatro', bank: 'Banco', hotel: 'Hotel', fuel: 'Gasolinera', park: 'Parque', library: 'Biblioteca', sports_centre: 'Polideportivo', town_hall: 'Ayuntamiento', place_of_worship: 'Iglesia', police: 'Policía' };
+const enlace = (u, t) => /^https:\/\//.test(u) ? h('a.boton.suave', { href: u, target: '_blank', rel: 'noopener noreferrer' }, icono('fuera', { tam: 20 }), t) : null, sinCopia = d => { const u = new URL(d); u.searchParams.set('t', Date.now()); return u.href; };
+const cuantos = () => { let n = 0; for (const b of buses) if (!filtro) n++; return n ? n + (n === 1 ? ' autobús' : ' autobuses') : ''; };
 
-const map = L.map('map', { zoomControl: false }).setView([42.3439, -3.6969], 13);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap · Datos: Ayto. de Burgos' }).addTo(map);
-const layer = L.layerGroup().addTo(map), busLayer = L.layerGroup().addTo(map), me = L.layerGroup().addTo(map);
-const buses = new Map();
-
-let sayTimer;
-function say(text, keep) {
-  clearTimeout(sayTimer);
-  $('#status').textContent = text || ''; $('#status').hidden = !text;
-  if (text && !keep) sayTimer = setTimeout(() => say(''), 4000);
+// ================================================================ ruta
+const R = { de: null, a: null, modo: 0, cuando: null, res: null, mal: '', espera: '' }; let calculando = 0; const limpia = () => { R.res = null; R.mal = R.espera = ''; };
+const partes = t => Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(t)).map(x => [x.type, x.value]));
+const aLocal = t => { const p = partes(t); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; }, deLocal = s => { if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(s)) return 0; let t = Date.parse(s.slice(0, 16) + 'Z'); const f = Date.parse(aLocal(t) + 'Z') - t; t -= f; const q = Date.parse(aLocal(t) + 'Z') - Date.parse(s.slice(0, 16) + 'Z'); return t - q; };
+const diaHora = (t, solo) => { const d = aLocal(t).slice(0, 10), hoy = aLocal(Date.now()).slice(0, 10), man = aLocal(Date.now() + 86400000).slice(0, 10), n = d === hoy ? 'hoy' : d === man ? 'mañana' : new Date(t).toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Europe/Madrid' }); return solo ? n : n + ', ' + hora(t); };
+const lineasDe = r => [...new Set([...r.viajes].slice(0, 6).flatMap(v => v.tramos.flatMap(t => t.pie ? [] : t.iguales)))];
+const marcasRuta = () => [R.de ? { donde: [R.de.lon, R.de.lat], icono: 'p-ini' } : null, R.a ? { donde: [R.a.lon, R.a.lat], icono: 'p-fin' } : null].filter(Boolean), enRuta = () => ['ruta', 'viaje'].includes(pila[pila.length - 1].v);
+const firma = v => v.tramos.filter(t => !t.pie).map(t => [t.linea, t.de.i, t.a.i].join('-')).join('|'), mismos = (a, b) => firma(a) === firma(b) && a.tramos.every((t, i) => t.pie || (t.coche && b.tramos[i]?.coche ? t.coche === b.tramos[i].coche : Math.abs(t.sale - (b.tramos[i]?.sale ?? 0)) < 600000));
+async function calcula(callado) {
+  if (!R.a) return; if (!H) { R.espera = 'Esperando los horarios…'; repinta(); setTimeout(() => { if (enRuta() && !R.res) calcula(); }, 1500); return; } let de = R.de; if (!de) { if (!pos) { if (!yo.ubica) { R.mal = ''; R.espera = 'Necesito saber de dónde sales: toca «Mi ubicación» arriba y elige otro sitio, o deja que use tu ubicación.'; if (!callado) { repinta(); ubica(true); } } else { R.espera = 'Buscando dónde estás. También puedes elegir la salida arriba.'; if (!callado) repinta(); } return; } de = pos; if (de.lat < 41 || de.lat > 43.6 || de.lon < -4.8 || de.lon > -2.2) { R.mal = 'Estás fuera de Burgos. Elige la salida arriba.'; repinta(); return; } }
+  if (callado && calculando) return; const k = ++calculando + turno * 1e6, n = calculando; R.espera = ''; try { const r = await motor('ruta', { de: { lat: de.lat, lon: de.lon }, a: R.a, modo: R.modo, cuando: R.cuando, gusto: yo.gusto }); if (n !== calculando || !enRuta()) return; calculando = 0; const p = pila[pila.length - 1]; R.res = r; R.mal = '';
+    if (p.v === 'viaje') { const v = [...r.viajes, ...r.manana].find(x => mismos(x, p.d.v)); if (v) p.d.v = v; else if (Date.now() < p.d.v.tramos.find(t => !t.pie).sale + 60000) decir('Ese autobús ya no te sirve. Mira las otras opciones.', ['Ver', () => { while (pila[pila.length - 1].v !== 'ruta') pila.pop(); pinta({ vuelve: true }); }]); repinta(); return; }
+    if (callado) repinta(); else { pinta({ igual: true }); enMapa(actual); const v = r.viajes[0]; mapa.ruta(v ?? null, i => linea(i).color); const l = v ? v.tramos.flatMap(t => t.camino.flat()) : [[de.lon, de.lat], [R.a.lon, R.a.lat]]; if (l.length) mapa.encuadra(l); }
+  } catch (e) { if (n !== calculando) return; calculando = 0; if (callado || !enRuta()) return; R.mal = e.message === 'horario' ? 'Todavía no tengo los horarios.' : e.message === 'fuera' ? 'Ese sitio queda fuera de Burgos.' : 'No he podido calcular esta ruta.'; repinta(); }
 }
-async function puente(query) {
-  if (!window.PUENTE) throw new Error('Falta configurar el puente');
-  const r = await fetch(window.PUENTE + '?' + query, { signal: AbortSignal.timeout(15000) });
-  if (!r.ok) throw new Error('El Ayuntamiento no responde');
-  return r;
+/** Lo que se sabe de verdad de un autobús: si viene, por dónde va y cuánto se aparta del horario. */
+function directo(t) { const l = 'La ' + linea(t.linea).corta, f = t.sale - Date.now(), dif = t.plan ? Math.round((t.sale - t.plan) / 60000) : 0; if (t.estado === 3) return ['ambar', l + ' no se ve en directo: puede que no venga']; if (t.estado === 0) return ['', l + ' aún no ha salido: es la hora del horario']; let s = f < 45000 && t.oficial ? l + ' está llegando' : l + (t.oficial ? ' pasa en ' : ' pasa en unos ') + dura(Math.max(0, f)); if (t.estado === 1 && t.faltan >= 0 && f >= 45000) s += t.faltan === 0 ? ', viene hacia tu parada' : `, está a ${t.faltan + 1} paradas`; else if (t.estado === 2) s += ', aún no ha salido'; if (t.estado === 1 && Math.abs(dif) >= 2) s += dif > 0 ? `. Va ${dif} min tarde` : `. Va ${-dif} min adelantada`; return ['verde', s]; }
+function resumen(v) { const o = []; for (const t of v.tramos) { if (t.pie && t.metros < 60) continue; if (o.length) o.push(h('i.luego', icono('sigue', { tam: 13 }))); o.push(t.pie ? h('span.pie', icono('andar', { tam: 19 }), Math.max(1, Math.round(t.min / 60))) : h('span.grupo', t.iguales.slice(0, 3).map(i => chapa(linea(i))))); } return h('div.resumen', o); }
+function tarjeta(v, r) {
+  const p = v.tramos.find(t => !t.pie), hoy = r.vivo && r.viajes.includes(v), [tono, txt] = hoy ? directo(p) : ['', '']; const e = v.sale - Date.now(); return h('div.tarjeta', { toca: () => abre('viaje', { v }) }, h('div.tarjeta-c', h('b', dura(v.llega - v.sale)), h('span', hora(v.sale) + ' a ' + hora(v.llega))), resumen(v), h('p', hoy ? 'Sube en ' + p.de.nombre : `Coge la ${linea(p.linea).corta} a las ${hora(p.sale)} en ${p.de.nombre}`), hoy ? h('p.' + (tono || 'gris'), txt) : null, h('div.tarjeta-p', hoy && R.modo === 0 && !v.dudoso ? h('strong', e < 60000 ? 'Sal ya' : 'Sal en ' + dura(e)) : null, v.elogio ? h('span.elogio', v.elogio) : null), v.pegas.map(k => h('p.pega', icono('alerta', { tam: 17 }), k.texto)));
 }
-
-// ---------- horarios: se guardan en el móvil y se renuevan cada 12 h ----------
-async function loadSchedule() {
-  say('Cargando horarios…', true);
-  const box = await caches.open('horarios'), key = 'gtfs.zip';
-  let res = await box.match(key);
-  if (!res || Date.now() - +res.headers.get('x-at') > 43200000) {
-    try {
-      const buf = await (await puente('q=gtfs')).arrayBuffer();
-      res = new Response(buf, { headers: { 'x-at': Date.now() } });
-      await box.put(key, res.clone());
-    } catch (e) { if (!res) throw e; }
-  }
-  const zip = fflate.unzipSync(new Uint8Array(await res.arrayBuffer()));
-  const files = {};
-  for (const n in zip) files[n] = new TextDecoder().decode(zip[n]);
-  db = Core.load(files);
-  const last = Object.keys(db.dates).sort().pop();
-  say(last < Core.ymd(new Date()) ? 'Los horarios publicados han caducado' : '');
+function pasos(v, hoy) {
+  return h('ol.pasos', v.tramos.map((t, i) => { if (t.pie) { if (t.metros < 25 && i < v.tramos.length - 1) return null; return h('li.pie', h('time', hora(t.sale)), h('i'), h('div', h('b', t.a ? 'Anda hasta ' + t.a.nombre : 'Anda hasta ' + (v.hasta || 'tu destino')), h('small', `${dura(t.min * 1000)}, ${dist(t.metros)}`))); }
+    const l = linea(t.linea), n = t.paradas.length - 1, [tono, txt] = hoy ? directo(t) : ['', '']; return h('li.enbus', { css: { '--c': l.color } }, h('time', hora(t.sale)), h('i'), h('div', h('div.sube', t.iguales.slice(0, 4).map(k => chapa(linea(k))), h('b', 'hacia ' + t.destino)), h('small', 'Sube en ' + t.de.nombre + (t.de.num ? `, parada ${t.de.num}` : '')), txt ? h('p.' + (tono || 'gris'), txt) : null, hoy && t.estado === 1 && t.faltan >= 0 && t.faltan < 12 && t.sale > Date.now() + 45000 ? tira(t.faltan + 1, l.color) : null, t.otras.length ? h('small', 'También te vale: ' + t.otras.map(o => `la ${linea(o.linea).corta} a las ${hora(o.sale)}`).join(', ')) : null,
+      h('details', h('summary', n === 1 ? '1 parada' : n + ' paradas', `, ${dura(t.llega - t.sale)}`), h('ul', t.paradas.slice(1, -1).map(p => h('li', parada(p).nombre)))), h('div.baja', h('time', hora(t.llega)), h('b', 'Baja en ' + t.a.nombre)))); }), h('li.fin', h('time', hora(v.llega)), h('i'), h('div', h('b', v.hasta || 'Tu destino'))));
 }
 
-// ---------- autobuses en directo ----------
-const byCode = code => Object.values(db.routes).find(r => r.code === code);
-const tag = r => `<b class="tag" style="background:${esc(r.color)};color:${esc(r.ink)}">${esc(r.code)}</b>`;
-const headsigns = () => db.heads || (db.heads = Object.fromEntries(Object.values(db.trips).map(t => [t.shape, t.head])));
+// ================================================================ guía durante el viaje
+const G = { e: null, v: null, vigila: null, luz: null, gps: false, pantalla: false, pegas: [], t: 0, perdido: false, sigue: true }; let audio = null;
+const sigueTexto = (v, g) => { const p = g.pasos[g.paso + 1]; if (!p || p.que === 3) return 'Después ya has llegado.'; const t = v.tramos[p.tramo]; return p.que === 0 ? `Después, andar ${dist(t.metros)} hasta ${t.a ? t.a.nombre : v.hasta || 'tu destino'}.` : p.que === 1 ? `Después, la ${linea(t.linea).corta} de las ${hora(t.sale)} hacia ${t.destino}.` : `Bajas en ${t.a.nombre}, ${t.paradas.length - 1 === 1 ? 'a una parada' : 'a ' + (t.paradas.length - 1) + ' paradas'}, sobre las ${hora(t.llega)}.`; };
+async function empieza(v) {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'transient'; audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch { audio = null; } const e = await motor('guia', { id: v.id }).catch(() => null); if (!e) { decir('Vuelve a buscar la ruta: esta ya es antigua.'); return; } Object.assign(G, { e, v, pegas: [], gps: !!pos, perdido: false, sigue: true }); abre('guia'); if (yo.voz) habla(e.titulo + '. ' + e.detalle); luz(true); ubica(true, true); clearInterval(G.t); let k = 0; G.t = setInterval(() => { if (document.hidden) return; k++; if (k % 5 === 0) tocaGuia(motor('mueve', pos && Date.now() - pos.t < 15000 ? { lat: pos.lat, lon: pos.lon, error: pos.error } : {})); if (k % 20 === 0) ponAlDia(); }, 1000); ponAlDia();
+}
+async function ponAlDia() { const o = await motor('alDia').catch(() => null); if (!o || !G.e) return; if (o.viaje) { o.viaje.hasta = G.v.hasta; G.v = o.viaje; G.pegas = o.pegas; } G.e = { ...o, evento: G.e.evento }; if (enGuia()) { repinta(); mapa.ruta(G.v, i => linea(i).color); } }
+const enGuia = () => pila[pila.length - 1].v === 'guia';
+async function tocaGuia(p) { const e = await p.catch(() => null); if (!e || !G.e) return; const antes = G.e.paso; if (e.evento) { avisa(e.evento, e.aviso); if (e.evento === 6 || e.evento === 7) G.perdido = true; } if (e.paso !== antes) { G.perdido = false; if (!e.evento && yo.voz) habla(e.titulo + '. ' + e.detalle); ponAlDia(); } G.e = e; G.gps = !!pos && Date.now() - pos.t < 30000; if (enGuia()) { repinta(); mapa.resalta(actual.resalta); if (G.sigue && pos) mapa.ir([pos.lon, pos.lat], e.que === 2 ? 15.4 : 16.4, 900); } }
+const pasa = d => tocaGuia(motor('paso', { d }));
+function acabaGuia() { clearInterval(G.t); G.e = null; motor('suelta'); luz(false); window.speechSynthesis?.cancel(); ubica(false); }
+/** Dos pitidos y la frase. Con la pantalla apagada el iPhone no deja sonar a las webs: por eso se mantiene encendida. */
+function avisa(e, t) { try { if (audio) { const n = audio.currentTime; for (const [i, f] of (e === 4 ? [880, 1175, 880, 1175] : [784, 1047]).entries()) { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = f; o.connect(g).connect(audio.destination); g.gain.setValueAtTime(0, n + i * .19); g.gain.linearRampToValueAtTime(.35, n + i * .19 + .02); g.gain.exponentialRampToValueAtTime(.001, n + i * .19 + .17); o.start(n + i * .19); o.stop(n + i * .19 + .18); } } } catch { /* sin sonido */ } navigator.vibrate?.(e === 4 ? [300, 120, 300, 120, 300] : [200, 100, 200]); hoja.classList.remove('late'); void hoja.offsetWidth; hoja.classList.add('late'); if (yo.voz) setTimeout(() => habla(t), 650); decir(t); }
+function habla(t) { const s = window.speechSynthesis; if (!s) return; s.cancel(); const u = new SpeechSynthesisUtterance(t.replace(/Avda\.?/g, 'Avenida').replace(/\bC\/\s?/g, 'calle ').replace(/\bPza\.?/g, 'plaza')); u.lang = 'es-ES'; const v = s.getVoices().filter(x => x.lang === 'es-ES'); u.voice = v.find(x => /premium|enhanced|mejorada/i.test(x.name + x.voiceURI)) || v.find(x => /m[oó]nica|marisol/i.test(x.name)) || v[0] || null; s.speak(u); }
+async function luz(si) { if (!si) { G.pide = false; G.luz?.release?.().catch(() => {}); G.luz = null; return; } G.pide = true; try { G.luz = await navigator.wakeLock.request('screen'); G.pantalla = true; G.luz.addEventListener('release', () => { G.pantalla = false; }); } catch { G.pantalla = false; } if (enGuia()) repinta(); }
 
-async function refreshBuses() {
-  if (!db || document.hidden) return;
-  const sel = $('#line').value;
-  const codes = sel ? [sel] : Object.values(db.routes).map(r => r.code);
-  try {
-    const list = await (await puente('q=buses&lines=' + codes.join(','))).json();
-    if (sel !== $('#line').value) return;
-    const seen = new Set();
-    for (const b of list) {
-      const r = byCode(b.line); if (!r) continue;
-      const id = b.line + '-' + b.id; seen.add(id);
-      const text = `Línea ${esc(r.code)} → ${esc(headsigns()['Route_' + b.ruta] || r.name)}<br><small>Autobús ${esc(b.id)}</small>`;
-      let m = buses.get(id);
-      if (!m) {
-        m = L.marker([b.lat, b.lon], { icon: L.divIcon({ className: '', iconSize: [28, 28], html: `<div class="bus" style="width:28px;height:28px;background:${esc(r.color)};color:${esc(r.ink)}">${esc(r.code)}</div>` }) }).bindPopup(text).addTo(busLayer);
-        buses.set(id, m);
-      } else m.setLatLng([b.lat, b.lon]).setPopupContent(text);
-    }
-    for (const [id, m] of buses) if (!seen.has(id)) { busLayer.removeLayer(m); buses.delete(id); }
-    $('#busInfo').textContent = `${seen.size} autobuses ahora · actualizado ${new Date().toLocaleTimeString('es-ES')}`;
-  } catch (e) { $('#busInfo').textContent = e.message + '. Reintento en unos segundos.'; }
+// ================================================================ ubicación
+let mira = null, finaA = false;
+function ubica(pide, fina) {
+  if (!navigator.geolocation) { if (pide) decir('Este navegador no da la ubicación.'); return; } if (pide && !yo.ubica) { yo.ubica = true; salva(); if (!enRuta() && !enGuia()) repinta(); } if (!yo.ubica) return; if (mira !== null && !!fina === finaA) { if (pide && pos && !fina) irAMi(); return; } if (mira !== null) navigator.geolocation.clearWatch(mira); finaA = !!fina; let primera = !pos;
+  mira = navigator.geolocation.watchPosition(p => { const c = p.coords, antes = pos; pos = { lat: c.latitude, lon: c.longitude, error: c.accuracy, t: Date.now() }; mapa.yo(pos); if (primera) { primera = false; if (pide && !fina && !enRuta()) irAMi(); } const v = pila[pila.length - 1].v; if (!antes || metros(antes, pos) > 60) { if (['ir', 'paradas'].includes(v)) repinta(); } if (!antes && v === 'ruta' && !R.res && !R.de) calcula(); if (G.e && enGuia()) tocaGuia(motor('mueve', { lat: pos.lat, lon: pos.lon, error: pos.error })); }, e => { if (e.code === 1) { yo.ubica = false; salva(); navigator.geolocation.clearWatch(mira); mira = null; if (pide || !pos) decir('No me has dejado ver tu ubicación. Se cambia en Ajustes, Privacidad y seguridad, Localización, Sitios web de Safari.'); if (enRuta() && !R.res) { R.espera = ''; R.mal = 'Sin tu ubicación no sé de dónde sales. Elige la salida arriba.'; } repinta(); } }, { enableHighAccuracy: !!fina, maximumAge: fina ? 2000 : 20000, timeout: 30000 });
 }
+const irAMi = () => { if (pos) mapa.ir([pos.lon, pos.lat], Math.max(15.6, mapa.zoom())); };
 
-function drawLine() {
-  layer.clearLayers(); buses.clear(); busLayer.clearLayers();
-  const code = $('#line').value;
-  if (code) {
-    const r = byCode(code), shapes = new Set(), stops = new Set();
-    for (const t of Object.values(db.trips)) if (t.route === r.id) { shapes.add(t.shape); t.st.forEach(x => stops.add(x[1])); }
-    const all = [];
-    for (const s of shapes) if (db.shapes[s]) { L.polyline(db.shapes[s], { color: r.color, weight: 4, opacity: .7 }).addTo(layer); all.push(...db.shapes[s]); }
-    for (const id of stops) stopDot(db.stops[id], r.color);
-    if (all.length) map.fitBounds(all);
-  }
-  refreshBuses();
-}
-function stopDot(s, color) {
-  return L.circleMarker([s.lat, s.lon], { radius: 5, color, weight: 2, fillColor: '#fff', fillOpacity: 1 })
-    .on('click', () => { if (!picking) { show('paradas'); viewStop(s.id); } }).bindTooltip(esc(s.name)).addTo(layer);
-}
+// ================================================================ mapa en directo
+let buses = [], busesT = 0, busesMal = 0, pidiendoB = false;
+async function pideBuses() { if (!H || document.hidden) return; if (!yo.buses) { buses = []; mapa.buses([]); return; } if (pidiendoB) { pidiendoB = 2; return; } pidiendoB = 1; const f = filtro; try { const o = await motor('buses', { solo: f }); if (o && f === filtro) { buses = o.buses; calle = new Set(o.calle); mapa.buses(buses); busesT = Date.now(); busesMal = 0; } } catch { busesMal++; } const otra = pidiendoB === 2; pidiendoB = false; const c = $('#cuenta'); if (c) c.textContent = cuantos(); estado(); if (otra) pideBuses(); }
+function estado() { const t = !navigator.onLine ? 'Sin conexión' : busesMal > 1 ? 'El Ayuntamiento no contesta' : ''; chivato.hidden = !t; chivato.textContent = t; }
+const ponParadas = () => H && mapa.paradas(H.paradas, new Set(yo.paradas)), ponAvisos = () => mapa.avisos(yo.avisos ? A : []); const traeCamaras = () => K ? Promise.resolve(K) : motor('camaras').then(k => { K = k; ponCamaras(); return k; }); const ponCamaras = () => { if (yo.camaras && !K) traeCamaras(); else mapa.camaras(yo.camaras && K ? K : []); };
+function ponLado() { const v = pila[pila.length - 1].v; lado.replaceChildren(); mete(lado, [pila.length === 1 ? h('button.flota', { toca: () => abre('ajustes'), 'aria-label': 'Ajustes' }, icono('ajustes')) : null, pila.length === 1 ? h('button.flota', { 'aria-label': 'Qué se ve en el mapa', toca: capas }, icono('capas')) : null, h('button.flota' + (pos ? '.si' : ''), { 'aria-label': 'Dónde estoy', toca: () => { G.sigue = true; if (pos) irAMi(); else ubica(true); } }, icono('yo'))]); lado.hidden = v === 'busca' || v === 'buscaparada'; }
+function capas() { const m = $('#capas'); if (!m.hidden) { m.hidden = true; return; } m.replaceChildren(); mete(m, [['buses', 'Autobuses', 'bus', pideBuses], ['avisos', 'Cortes', 'alerta', ponAvisos], ['camaras', 'Cámaras', 'camara', ponCamaras]].map(([k, t, ic, f]) => { const b = h('button', { 'aria-pressed': String(yo[k]) }, icono(ic, { tam: 20 }), t); b.addEventListener('click', () => { yo[k] = !yo[k]; b.setAttribute('aria-pressed', String(yo[k])); salva(); f(); }); return b; })); m.hidden = false; }
+function toca(tipo, id) { $('#capas').hidden = true; const v = pila[pila.length - 1].v; if (tipo === 'nada') { if (['parada', 'bus', 'aviso', 'camara', 'punto'].includes(v)) { while (pila.length > 1 && ['parada', 'bus', 'aviso', 'camara', 'punto', 'horas'].includes(pila[pila.length - 1].v)) pila.pop(); pinta({ vuelve: true }); } return; } if (v === 'guia') return; const d = tipo === 'parada' ? { i: id } : tipo === 'bus' ? { k: id } : { id }; if (['parada', 'bus', 'aviso', 'camara', 'punto'].includes(v)) { pila[pila.length - 1] = { v: tipo, d }; pinta({ nueva: true }); } else abre(tipo, d); }
+async function largo(lat, lon) { const v = pila[pila.length - 1].v; if (v === 'guia') return; navigator.vibrate?.(25); const nombre = await motor('nombre', { lat, lon }).catch(() => null), s = { nombre: nombre || 'Punto del mapa', lat, lon }; if (v === 'busca') { actual.punto(s); return; } if (['parada', 'bus', 'aviso', 'camara', 'punto'].includes(v)) pila.pop(); abre('punto', s); }
 
-// ---------- paradas ----------
-async function arrivals(s) {
-  const data = await (await puente('q=parada&num=' + s.num)).json();
-  const out = [];
-  for (const n of data) for (const l of n.routeEstimationByNode || [])
-    for (const v of l.publicEstimationVHExts || []) out.push({ line: l.line, dest: v.destination || l.destination, secs: +v.seconds });
-  return out.sort((a, b) => a.secs - b.secs);
-}
-async function viewStop(id) {
-  const s = db.stops[id]; if (!s) return;
-  openStop = id; $('#stopList').innerHTML = '';
-  const saved = favs().stops.includes(id);
-  const head = `<h2>Parada ${esc(s.num)} · ${esc(s.name)}</h2><div class="row"><button id="favStop">${saved ? '★ Guardada' : '☆ Guardar'}</button></div>`;
-  let body;
-  try {
-    const a = await arrivals(s);
-    body = a.length ? '<ul class="list">' + a.map(x => `<li>${byCode(x.line) ? tag(byCode(x.line)) : esc(x.line)}<span>${esc(x.dest)}</span><b class="live">${x.secs < 60 ? 'llegando' : mins(x.secs) + ' min'}</b></li>`).join('') + '</ul>' : '<p class="muted">No hay autobuses previstos ahora.</p>';
-  } catch (e) { body = `<p class="muted">${esc(e.message)}</p>`; }
-  if (openStop !== id) return;
-  $('#stopView').innerHTML = head + body;
-  $('#favStop').onclick = () => { edit(f => { f.stops = f.stops.includes(id) ? f.stops.filter(x => x !== id) : [...f.stops, id]; }); viewStop(id); };
-}
-function findStops(q) {
-  q = norm(q);
-  return Object.values(db.stops).filter(s => s.num === q || norm(s.name).includes(q)).slice(0, 8);
-}
-const norm = t => t.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+// ================================================================ versión nueva
+let version = raiz.dataset.v || '', tocado = false; const recienAbierta = performance.now();
+/** El servicio (sw.js) baja la versión nueva entera, comprueba cada archivo y la deja lista. Aquí solo se decide cuándo cambiar. */
+function miraVersion(aMano) { const s = navigator.serviceWorker?.controller; if (!s) { if (aMano) decir('Todavía se está preparando. Prueba en un momento.'); return; } const c = new MessageChannel(); c.port1.onmessage = ({ data: d }) => { if (d.nueva) { if (aMano || !tocado && performance.now() - recienAbierta < 20000) location.reload(); else if (!G.e) decir('Hay una versión nueva.', ['Actualizar', () => location.reload()]); } else if (aMano) decir(d.mal ? 'No he podido mirarlo ahora.' : 'Tienes la última versión.'); }; s.postMessage({ q: 'mira', v: raiz.dataset.v || '' }, [c.port2]); }
+async function servicio() { if (!('serviceWorker' in navigator)) return; try { await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }); await navigator.serviceWorker.ready; if (!navigator.serviceWorker.controller) await new Promise(r => { navigator.serviceWorker.addEventListener('controllerchange', r, { once: true }); setTimeout(r, 4000); }); miraVersion(); } catch { /* sin servicio, la página va igual y siempre se baja la última */ } }
 
-// ---------- ruta ----------
-function setPlace(which, p) {
-  current[which] = p; $('#' + which).value = p ? p.name : ''; $('#suggest').innerHTML = '';
+// ================================================================ arranque
+let prepara = ''; oye.prepara = t => { prepara = t; if (pila.length === 1 && !H) repinta(); }; oye.fallo = t => { fallo = t; if (!H) repinta(); }; oye.avisosMal = () => {};
+oye.horario = d => { const primera = !H; for (const l of d.lineas) l.letra = letraDe(l.color); H = d; fallo = ''; calle = new Set(d.calle); mapa.lineas(d.lineas); ponParadas(); if (primera) { repinta(); pideBuses(); motor('yo', { lineas: yo.lineas, sitios: yo.sitios }); if (yo.camaras) ponCamaras(); } };
+let avT = 0; oye.calles = d => { if (d.listo) { calles = true; avance = 0; if (pila[0].v === 'ir' && pila.length === 1) repinta(); } else if (d.va) { avance = d.va; if (Date.now() - avT > 1500 && pila.length === 1 && pila[0].v === 'ir') { avT = Date.now(); repinta(); } } };
+oye.avisos = d => { A = d.l; ponAvisos(); $('#n-avisos').hidden = !A.some(a => a.por); if (pila.length === 1 && ['ir', 'avisos'].includes(pila[0].v)) repinta(); };
+async function empiezaTodo() {
+  if (window.top !== window.self) { document.body.replaceChildren(); return; } yo = repasa(await lee('yo')); arrancaMotor(); viste(); oscuroYa.addEventListener('change', viste);
+  mapa = creaMapa($('#mapa'), { oscuro: esOscuro(), acento: COLORES[yo.color][0], toca, largo, mueve: () => { G.sigue = false; $('#capas').hidden = true; } }); for (const b of barra.children) b.addEventListener('click', () => { if (pila.length === 1 && pila[0].v === b.dataset.v) Hoja.pon(Hoja.en === 'medio' ? 'alto' : 'medio'); else raizEn(b.dataset.v); });
+  pinta({ nueva: true }); Hoja.pon('medio', true); motor('abre'); addEventListener('resize', () => { Hoja.pon(Hoja.en, true); mapa.tam(); }); addEventListener('online', () => { estado(); motor('refresca'); pideBuses(); }); addEventListener('offline', estado); addEventListener('pointerdown', () => { tocado = true; }, { capture: true });
+  setInterval(pideBuses, 10000); setInterval(() => { if (!document.hidden) motor('refresca'); }, 300000); if (yo.ubica) ubica(false); let fuera = 0; document.addEventListener('visibilitychange', () => { if (document.hidden) { fuera = Date.now(); return; } if (G.pide) luz(true); pideBuses(); if (Date.now() - fuera > 60000) { motor('refresca'); if (Date.now() - fuera > 600000 && !G.e) { tocado = false; miraVersion(); } else miraVersion(); } if (actual?.cada) actual.cada[1](); }); servicio();
 }
-function suggest(which) {
-  const q = norm($('#' + which).value), items = [];
-  current[which] = null;
-  for (const p of favs().points) if (!q || norm(p.name).includes(q)) items.push({ ...p, label: '★ ' + p.name });
-  if (q) for (const s of findStops(q)) items.push({ name: s.name, lat: s.lat, lon: s.lon, label: '🚏 ' + s.name });
-  if (q.length > 2) items.push({ search: true, label: '🔎 Buscar la dirección «' + $('#' + which).value + '»' });
-  list($('#suggest'), items, i => i.label, async i => {
-    if (!i.search) return setPlace(which, { name: i.name, lat: i.lat, lon: i.lon });
-    // buscador de direcciones de OpenStreetMap: solo al pulsar, no mientras se escribe
-    try {
-      const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&countrycodes=es&viewbox=-3.80,42.40,-3.60,42.29&bounded=1&q=' + encodeURIComponent($('#' + which).value);
-      const found = await (await fetch(url)).json();
-      if (!found.length) return say('No encuentro esa dirección en Burgos');
-      list($('#suggest'), found, f => f.display_name.split(',').slice(0, 3).join(','), f => setPlace(which, { name: f.display_name.split(',').slice(0, 2).join(','), lat: +f.lat, lon: +f.lon }));
-    } catch { say('El buscador de direcciones no responde'); }
-  });
-}
-function list(ul, items, label, click, del) {
-  ul.innerHTML = '';
-  items.forEach((it, i) => {
-    const li = document.createElement('li');
-    li.innerHTML = `<span>${esc(label(it))}</span>` + (del ? '<button title="Borrar">✕</button>' : '');
-    li.onclick = e => e.target.tagName === 'BUTTON' ? del(it, i) : click(it, i);
-    ul.appendChild(li);
-  });
-}
-function gps(done) {
-  if (!navigator.geolocation) return say('Este navegador no da la ubicación');
-  navigator.geolocation.getCurrentPosition(p => {
-    const at = { name: 'Mi ubicación', lat: p.coords.latitude, lon: p.coords.longitude };
-    me.clearLayers(); L.circleMarker([at.lat, at.lon], { radius: 7, color: '#fff', fillColor: '#1d6fe0', fillOpacity: 1 }).addTo(me);
-    done(at);
-  }, () => say('No tengo permiso para ver tu ubicación'), { enableHighAccuracy: true, timeout: 10000 });
-}
-function search() {
-  const { from, to } = current;
-  if (!from || !to) return say('Elige origen y destino de la lista');
-  const mode = $('#mode').value;
-  const d = mode === 'now' || !$('#when').value ? new Date() : new Date($('#when').value);
-  const res = Core.plan(db, from, to, { date: d, time: d.getHours() * 3600 + d.getMinutes() * 60, arriveBy: mode === 'arr' });
-  const box = $('#results'); box.innerHTML = '';
-  if (res.walk <= 1500) box.innerHTML = `<p class="muted">Andando tardas unos ${mins(res.walk)} min.</p>`;
-  if (!res.options.length) box.innerHTML += '<p>No hay autobús que te sirva a esa hora.</p>';
-  res.options.forEach((j, n) => {
-    const div = document.createElement('div'); div.className = 'card';
-    const rides = j.legs.filter(l => !l.walk);
-    div.innerHTML = `<b>${hhmm(j.leave)} → ${hhmm(j.arrive)}</b> · ${mins(j.arrive - j.leave)} min · ${j.transfers ? j.transfers + ' transbordo' + (j.transfers > 1 ? 's' : '') : 'directo'}<br>${rides.map(l => tag(l.route)).join(' › ')} <span class="live"></span><ol>` +
-      j.legs.filter(l => !l.walk || l.arr - l.dep > 30).map(l => l.walk
-        ? `<li>Anda ${mins(Core.walkSecs(Core.dist(l.from, l.to)))} min hasta ${esc(l.to.name)}</li>`
-        : `<li>${hhmm(l.dep)} coge la ${esc(l.route.code)} (${esc(l.head)}) en ${esc(l.from.name)}; baja a las ${hhmm(l.arr)} en ${esc(l.to.name)} (${l.stops.length - 1} paradas)</li>`).join('') + '</ol>';
-    div.onclick = () => drawJourney(j);
-    box.appendChild(div);
-    if (mode === 'now') arrivals(rides[0].from).then(a => {
-      // solo si hay un autobús real a menos de 5 min de la hora prevista de ESTA opción
-      const n = new Date(), nowS = n.getHours() * 3600 + n.getMinutes() * 60 + n.getSeconds();
-      const x = a.find(v => v.line === rides[0].route.code && Math.abs(nowS + v.secs - rides[0].dep) <= 300);
-      if (x) div.querySelector('.live').textContent = `en directo: llega en ${mins(x.secs)} min`;
-    }).catch(() => {});
-    if (!n) drawJourney(j);
-  });
-}
-function drawJourney(j) {
-  layer.clearLayers();
-  const all = [];
-  for (const l of j.legs) {
-    let pts = [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
-    if (!l.walk) {
-      pts = l.stops.map(s => [s.lat, s.lon]);
-      const sh = db.shapes[l.shape];
-      if (sh) {
-        const near = (s, a) => { let best = a, d = Infinity; for (let i = a; i < sh.length; i++) { const x = Core.dist(s, { lat: sh[i][0], lon: sh[i][1] }); if (x < d) { d = x; best = i; } } return best; };
-        const a = near(l.from, 0), b = near(l.to, a);
-        if (b > a) pts = sh.slice(a, b + 1);
-      }
-    }
-    L.polyline(pts, l.walk ? { color: '#777', dashArray: '4 8' } : { color: l.route.color, weight: 6 }).addTo(layer);
-    if (!l.walk) { stopDot(l.from, l.route.color); stopDot(l.to, l.route.color); }
-    all.push(...pts);
-  }
-  map.fitBounds(all, { padding: [20, 20] });
-}
-
-// ---------- favoritos ----------
-function drawFavs() {
-  if (!db) return;
-  const f = favs();
-  list($('#favRoutes'), f.routes, r => r.name, r => { show('ruta'); setPlace('from', r.from); setPlace('to', r.to); $('#mode').value = 'now'; $('#when').hidden = true; search(); },
-    (r, i) => confirm('¿Borrar esta ruta?') && edit(v => v.routes.splice(i, 1)));
-  list($('#favPoints'), f.points, p => p.name, p => { show('ruta'); setPlace('to', p); gps(at => setPlace('from', at)); },
-    (p, i) => confirm('¿Borrar este punto?') && edit(v => v.points.splice(i, 1)));
-  list($('#favStops'), f.stops.filter(id => db.stops[id]), id => db.stops[id].name, id => { show('paradas'); viewStop(id); },
-    id => edit(v => { v.stops = v.stops.filter(x => x !== id); }));
-}
-
-// ---------- navegación ----------
-function show(name) {
-  tab = name;
-  $$('section').forEach(s => s.hidden = s.dataset.tab !== name);
-  $$('nav button').forEach(b => b.classList.toggle('on', b.dataset.go === name));
-  busLayer[name === 'buses' ? 'addTo' : 'remove'](map);
-  if (name === 'buses') drawLine();
-  setTimeout(() => map.invalidateSize(), 0);
-}
-map.on('click', e => {
-  if (!picking) return;
-  const which = picking; picking = null; say('');
-  const at = { lat: e.latlng.lat, lon: e.latlng.lng };
-  if (which === 'point') {
-    const name = prompt('Nombre del punto (Casa, Trabajo…)');
-    if (name && name.trim()) edit(f => f.points.push({ ...at, name: name.trim().slice(0, 40) }));
-  } else setPlace(which, { ...at, name: 'Punto del mapa' });
-});
-
-async function start() {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
-  try { await loadSchedule(); } catch (e) { return say(e.message, true); }
-  for (const r of Object.values(db.routes).sort((a, b) => a.code.localeCompare(b.code))) $('#line').add(new Option(r.code + ' · ' + r.name, r.code));
-  $$('nav button').forEach(b => b.onclick = () => show(b.dataset.go));
-  $('#line').onchange = drawLine;
-  for (const w of ['from', 'to']) { $('#' + w).oninput = $('#' + w).onfocus = () => { if ($('#' + w).value !== (current[w] || {}).name) suggest(w); else $('#suggest').innerHTML = ''; }; }
-  $$('[data-pick]').forEach(b => b.onclick = () => { picking = b.dataset.pick; say('Toca el mapa', true); });
-  $$('[data-gps]').forEach(b => b.onclick = () => gps(at => setPlace(b.dataset.gps, at)));
-  $('#mode').onchange = () => {
-    $('#when').hidden = $('#mode').value === 'now';
-    const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-    if (!$('#when').value) $('#when').value = d.toISOString().slice(0, 16);
-  };
-  $('#swap').onclick = () => { const { from, to } = current; setPlace('from', to); setPlace('to', from); };
-  $('#go').onclick = search;
-  $('#saveRoute').onclick = () => {
-    const { from, to } = current;
-    if (!from || !to) return say('Elige origen y destino primero');
-    const name = prompt('Nombre de la ruta', from.name + ' → ' + to.name);
-    if (name && name.trim()) { edit(f => f.routes.push({ name: name.trim().slice(0, 60), from, to })); say('Ruta guardada'); }
-  };
-  $('#addPoint').onclick = () => { picking = 'point'; say('Toca el mapa donde quieras el punto', true); };
-  $('#stopQ').oninput = () => {
-    openStop = null; $('#stopView').innerHTML = '';
-    list($('#stopList'), $('#stopQ').value.trim() ? findStops($('#stopQ').value) : [], s => s.num + ' · ' + s.name + ' (' + [...s.lines].join(', ') + ')', s => { viewStop(s.id); map.setView([s.lat, s.lon], 17); layer.clearLayers(); stopDot(s, '#8f1d2c'); });
-  };
-  drawFavs(); refreshBuses();
-  setInterval(() => { if (tab === 'buses') refreshBuses(); }, 10000);
-  setInterval(() => { if (tab === 'paradas' && openStop && !document.hidden) viewStop(openStop); }, 20000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && tab === 'buses') refreshBuses(); });
-}
-start();
+empiezaTodo();
