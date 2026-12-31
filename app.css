@@ -68,3 +68,12 @@ body:has(#barra[hidden]) #cuerpo { padding-bottom: calc(20px + var(--abajo)); } 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 @media (min-width: 700px) { #hoja, #barra { left: 16px; right: auto; margin: 0; width: 420px; } #barra { border-radius: 0; } }
 [data-tema=oscuro] .flota, [data-tema=oscuro] #capas { box-shadow: 0 0 0 1px var(--filo), 0 2px 12px rgb(0 0 0 / .4); }
+
+/* Candado */
+#candado, #tapa { position: fixed; inset: 0; z-index: 10; background: var(--papel); display: grid; place-items: center; overflow: auto; } #tapa { z-index: 20; } #tapa img, .candado img { border-radius: 22%; }
+.candado { width: min(100%, 360px); padding: calc(var(--arriba) + 20px) 24px calc(var(--abajo) + 20px); display: grid; justify-items: center; gap: 12px; text-align: center; } .candado h2 { font-size: 1.5rem; } .candado p { color: var(--suave); min-height: 2.7em; text-wrap: balance; } .candado p.ambar { color: var(--ambar); font-weight: 650; } .candado .boton { width: 100%; } .candado .fecha { text-align: center; letter-spacing: .06em; }
+.puntos { display: flex; gap: 16px; padding: 4px 0 14px; } .puntos i { width: 15px; height: 15px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--suave); } .puntos .si { background: var(--acento); box-shadow: none; } .puntos.no { animation: niega .38s; } @keyframes niega { 20%, 60% { transform: translateX(-9px); } 40%, 80% { transform: translateX(9px); } }
+.teclas { display: grid; grid-template-columns: repeat(3, 74px); gap: 13px 22px; } .tecla { height: 74px; border-radius: 26px; background: var(--fondo); font-size: 1.75rem; font-weight: 650; display: grid; place-items: center; } .tecla.lisa { background: none; color: var(--acento); } .tecla:active { filter: brightness(.93); } .olvido { margin-top: 6px; padding: 10px; color: var(--acento); font-weight: 650; }
+.nivel { font-weight: 650; } .cab-t .nivel.fluido { color: var(--verde); } .cab-t .nivel.lento { color: var(--ambar); } .cab-t .nivel.atasco, .cab-t .nivel.cortada { color: #c8372b; } [data-tema=oscuro] .cab-t .nivel.atasco, [data-tema=oscuro] .cab-t .nivel.cortada { color: #ff8d80; }
+@media (max-height: 700px) { .tecla { height: 58px; border-radius: 20px; } .teclas { gap: 9px 22px; } .candado img { display: none; } }
+.puntos[data-va] i { animation: piensa 1s infinite; } .puntos[data-va] i:nth-child(even) { animation-delay: .25s; } @keyframes piensa { 50% { opacity: .3; } }

@@ -1,7 +1,7 @@
 // El motor (el mismo que el de ATALAK) en su propio hilo: horarios, calles, autobuses en directo, rutas y guía. La pantalla solo pide y pinta.
-import { Geo, Horas, Teja, Horario, Calles, Rutas, Vivo, Plan, Guia, Avisos, Camaras, Datos, Guardado$Sitio, Plan$Foto } from './motor.js';
+import { Geo, Horas, Teja, Horario, Calles, Rutas, Vivo, Plan, Guia, Avisos, Camaras, Fluidez, Datos, Guardado$Sitio, Plan$Foto } from './motor.js';
 import { ArrayList, BitSet, HashMap, HashSet } from './java.js';
-import { lee, guarda } from './almacen.js';
+import { lee, guarda, borra } from './almacen.js';
 
 const NUBE = 'https://hxykqwzahqyymmvdrjev.supabase.co', AVISOS = NUBE + '/storage/v1/object/public/mapa/avisos.json', MAPA = 'https://tiles.openfreemap.org', IGN = 'https://www.cartociudad.es/geocoder/api/geocoder/';
 let h = null, c = null, r = null, av = null, mio = { lineas: [], sitios: [] };
@@ -13,10 +13,20 @@ async function pide(u, ms, tope, mas = {}) {
   if (!x.ok) throw new Error('respuesta ' + x.status); if (x.status === 204) return { x, b: new ArrayBuffer(0) }; const b = await x.arrayBuffer(); if (b.byteLength > tope) throw new Error('respuesta enorme'); return { x, b };
 }
 const texto = b => new TextDecoder().decode(b), i8 = b => new Int8Array(b);
+/** Este móvil firma cada petición con una llave que nadie puede sacar de él (ni esta página). Lo que se pide va dentro del mensaje y no en la dirección: así no queda apuntado en los registros del servidor. */
+const EC = { name: 'ECDSA', namedCurve: 'P-256' }, b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', ''); let equipo = null, desfase = 0;
+const conEquipo = async () => equipo ??= await lee('equipo') || null;
 /** El Ayuntamiento no contesta a servidores de fuera de Europa: se pide que el puente trabaje desde París. Si allí hay una avería, desde donde toque. */
 let paris = true, fallos = 0;
-async function alPuente(q, ms, tope) { try { const r = await pide(NUBE + '/functions/v1/puente?' + (paris ? 'forceFunctionRegion=eu-west-3&' : '') + 'q=' + q, ms, tope); fallos = 0; return r; } catch (e) { if (++fallos % 3 === 0) paris = !paris; throw e; } }
-const puente = async (q, ms = 12000) => JSON.parse(texto((await alPuente(q, ms, 1 << 21)).b));
+async function manda(id, llave, o, ms, tope) {
+  for (let i = 0; ; i++) {
+    const c = JSON.stringify(o), t = Date.now() + desfase, f = b64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, llave, new TextEncoder().encode(`${id}.${t}.${c}`))), x = await fetch(NUBE + '/functions/v1/enlace' + (paris ? '?forceFunctionRegion=eu-west-3' : ''), { method: 'POST', body: `v1.${id}.${t}.${f}\n${c}`, signal: AbortSignal.timeout(ms), credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', cache: 'no-store' });
+    if (x.ok) { if (x.status === 204) return { x, b: new ArrayBuffer(0) }; const b = await x.arrayBuffer(); if (b.byteLength > tope) throw new Error('respuesta enorme'); return { x, b }; }
+    const e = await x.json().catch(() => ({})); if (e.error === 'hora' && i === 0 && e.hora > 1.7e12) { desfase = e.hora - Date.now(); continue; } /* el reloj del móvil va mal */ throw Object.assign(new Error('respuesta ' + x.status), { que: e.error });
+  }
+}
+async function alPuente(o, ms, tope) { const e = await conEquipo(); if (!e) throw new Error('sin conectar'); try { const r = await manda(e.id, e.llave, o, ms, tope); fallos = 0; return r; } catch (x) { if (x.que === 'equipo') { equipo = null; await borra('equipo'); di('sinEquipo'); } else if (++fallos % 3 === 0) paris = !paris; throw x; } }
+const puente = async (o, ms = 12000) => JSON.parse(texto((await alPuente(o, ms, 6 << 20)).b));
 
 // ---------------------------------------------------------------- arranque
 let calculo = null; const rutas = () => calculo ??= new Rutas().$init$2(h, c);
@@ -41,7 +51,7 @@ let conHorarios = null;
 function horarios(ya) {
   return conHorarios ??= (async () => {
     const v = await lee('horario'); if (!ya && h && v && Date.now() - v.t < 12 * 3600000) return false; if (!h) di('prepara', 'Bajando los horarios de los autobuses…');
-    const { x, b } = await alPuente('horario' + (h && v && v.marca ? '&si=' + encodeURIComponent(v.marca) : ''), 40000, 12 << 20); let nuevo = false;
+    const { x, b } = await alPuente({ q: 'horario', ...(h && v && v.marca ? { si: v.marca } : {}) }, 40000, 12 << 20); let nuevo = false;
     if (x.status !== 204) { const n = Horario.leer$1(i8(b)); await guarda('horario', { b: n.guardar$0(), marca: x.headers.get('X-Marca') || '', t: Date.now() }); h = n; calculo = null; nuevo = true; if (av) av.situar$2(c, h); } else await guarda('horario', { ...v, t: Date.now() });
     daHorario(); if (nuevo && av) daAvisos(); if (!av) { const g = await lee('avisos'); if (g) try { ponAvisos(g.t); } catch { av = null; } } return nuevo;
   })().finally(() => { conHorarios = null; });
@@ -70,11 +80,11 @@ function daAvisos() {
 // ---------------------------------------------------------------- autobuses en directo
 const vistas = new Map(), previstas = new Map(), coches = new Map();
 async function pideLineas(l, viejo) {
-  const f = l.filter(x => !(vistas.get(x.codigo)?.t > Date.now() - viejo)); if (!f.length) return; const o = (await puente('buses&l=' + f.map(x => x.codigo).join(','))).l;
+  const f = l.filter(x => !(vistas.get(x.codigo)?.t > Date.now() - viejo)); if (!f.length) return; const o = (await puente({ q: 'buses', l: f.map(x => x.codigo) })).l;
   for (const x of f) if (o && o[x.codigo] !== undefined) { let b; try { b = [...Datos.leerBuses$3(h, x, JSON.stringify(o[x.codigo]))]; } catch { continue; } vistas.set(x.codigo, { t: Date.now(), b }); for (const q of b) { const k = x.codigo + '-' + q.id, v = coches.get(k); q.ax = v ? v.x : q.x; q.ay = v ? v.y : q.y; Datos.rumbo$3(h, q, v ?? null); coches.set(k, q); } }
 }
 async function pideParadas(l, viejo) {
-  const f = l.filter(p => h.paradas[p].num > 0 && !(previstas.get(p)?.t > Date.now() - viejo)); if (!f.length) return; const o = (await puente('paradas&n=' + f.slice(0, 16).map(p => h.paradas[p].num).join(','), 9000)).p, a = Date.now();
+  const f = l.filter(p => h.paradas[p].num > 0 && !(previstas.get(p)?.t > Date.now() - viejo)); if (!f.length) return; const o = (await puente({ q: 'paradas', n: f.slice(0, 16).map(p => '' + h.paradas[p].num) }, 9000)).p, a = Date.now();
   for (const p of f) { const v = o && o[h.paradas[p].num]; if (v) try { previstas.set(p, { t: a, l: [...Datos.leerLlegadas$2(h, JSON.stringify(v.r))] }); } catch { /* respuesta rara: como si no contestara */ } }
 }
 /** Lo que falta ahora, contando el tiempo que ha pasado desde que contestó. */
@@ -110,7 +120,24 @@ function plano(v, fecha, hasta) {
 }
 const punto = p => { const la = +p.lat, lo = +p.lon; if (!Geo.cerca$2(la, lo)) throw new Error('fuera'); return [Geo.x$1(lo), Geo.y$1(la)]; };
 
+// ---------------------------------------------------------------- tráfico calle a calle
+const cuadrosT = new Map(); let sucesosT = 0, sucesos = [], sinTrafico = 0; const NIVEL = ['fluido', 'lento', 'atasco', 'cortada'];
+async function trafico({ caja: [oe, su, es, no], zoom }) {
+  if (!await conEquipo()) return { estado: 'sin conectar' }; if (Date.now() - sinTrafico < 280000) return { estado: 'sin poner' }; const ve = [...Fluidez.cuadros$5(Geo.x$1(oe), Geo.y$1(no), Geo.x$1(es), Geo.y$1(su), Math.round(zoom))], k = q => q[0] + '/' + q[1] + '/' + q[2], falta = ve.filter(q => !(cuadrosT.get(k(q))?.t > Date.now() - 75000)), mira = Date.now() - sucesosT > 240000;
+  if (falta.length) { const l = Fluidez.leer$1(texto((await alPuente({ q: 'trafico', z: falta[0][0], l: falta.map(q => [q[1], q[2]]) }, 12000, 6 << 20)).b)); if (l === null) { sinTrafico = Date.now(); return { estado: 'sin poner' }; } if (cuadrosT.size > 40) cuadrosT.clear(); for (const q of l) cuadrosT.set(q.z + '/' + q.cx + '/' + q.cy, { t: Date.now(), l: [...q.trozos].map(t => [NIVEL[t.nivel], linea(t.linea)]) }); }
+  if (mira) try { const l = Fluidez.sucesos$3(texto((await alPuente({ q: 'sucesos' }, 12000, 1 << 20)).b), av, Math.floor(Date.now() / 1000)); sucesos = [...l].map(s => ({ id: s.id, tipo: s.tipo, titulo: s.titulo, detalle: s.detalle, grave: s.grave, donde: ll(s.x, s.y), camino: linea(s.linea) })); sucesosT = Date.now(); } catch { /* se queda con lo de antes */ }
+  return { estado: 'bien', l: ve.flatMap(q => cuadrosT.get(k(q))?.l ?? []), sucesos };
+}
+
 const HACE = {
+  conectado: async () => !!await conEquipo(),
+  /** Da de alta este móvil con un código de un solo uso. La llave nace aquí y no se puede sacar. */
+  async alta({ codigo }) {
+    const k = await crypto.subtle.generateKey(EC, false, ['sign', 'verify']), publica = b64(await crypto.subtle.exportKey('spki', k.publicKey)); try { const { id } = JSON.parse(texto((await manda('alta', k.privateKey, { codigo: String(codigo).slice(0, 40), publica }, 15000, 4096)).b)); if (!/^[0-9a-f-]{36}$/.test(id)) return 'red'; const e = { id, llave: k.privateKey }; if (!await guarda('equipo', e)) return 'red'; equipo = e; horarios(false).catch(() => {}); return 'bien'; } catch (x) { return x.que === 'codigo' || x.que === 'espera' ? x.que : 'red'; }
+  },
+  trafico,
+  async calle({ lat, lon }) { const [x, y] = punto({ lat, lon }), o = { nombre: c ? c.nombreCerca$2(x, y) : null, cerca: [] }; if (av) { const t = Math.floor(Date.now() / 1000); for (const a of av.lista) if (a.situado && a.activo$1(t) && a.lejos$2(x, y) < 150) o.cerca.push({ id: a.id, titulo: a.titulo, fuente: a.fuente }); } try { const k = Fluidez.calle$1(texto((await alPuente({ q: 'calle', lat: +(+lat).toFixed(5), lon: +(+lon).toFixed(5) }, 9000, 1 << 16)).b)); if (k) Object.assign(o, { nivel: k.nada ? '' : NIVEL[k.nivel], estado: k.nada ? '' : Fluidez.estado$1(k.nivel), cuenta: Fluidez.cuenta$1(k) }); } catch { /* sin dato */ } return o; },
+  google: ({ lat, lon, zoom }) => Fluidez.google$3(+lat, +lon, Math.round(zoom)),
   abre, async refresca() { await Promise.allSettled([horarios(false), avisos(), ...(c ? [] : [calles()])]); }, async horarios() { return horarios(true); },
   yo(d) { mio = { lineas: d.lineas.filter(x => /^[0-9A-Z]{1,4}$/.test(x)), sitios: d.sitios }; if (av && h) daAvisos(); },
   /** Autobuses de esas líneas; sin líneas, todos los que circulan. */
@@ -158,8 +185,8 @@ const HACE = {
     if (!guia) return null; const g = guia, v = g.v, p = g.pasos.get(g.paso), sub = g.que$0() === Guia.EN_BUS, [f] = hoy(); if (g.que$0() === Guia.LLEGADO || f !== v.fecha && f !== Horario.suma$2(v.fecha, 1)) return estado(0); const n = await enDirecto(v.fecha, F => Plan.alDia$5(rutas(), v, p.tramo, sub, F)); if (guia !== g || n === null) return estado(0); g.cambia$1(n); return { ...estado(0), viaje: plano(n, n.fecha, ''), pegas: [...n.pegas] };
   },
   suelta() { guia = null; },
-  camaras: async () => { const o = [...Camaras.webs$0(), ...Camaras.dgt$0()].map(k => ({ id: k.id, nombre: k.nombre, nota: (k.nota ?? '').replaceAll(' · ', ', '), web: k.web ?? '', dir: k.dir, dgt: k.dgt, donde: ll(k.x, k.y) })); try { for (const k of await puente('camaras')) if (Geo.cerca$2(+k.lat, +k.lng) && /^\/documents\/[\w/.%?&=+-]+$/.test(k.url)) o.push({ id: String(k.id), nombre: String(k.name).slice(0, 90), nota: '', web: '', dir: 'https://movilidad.aytoburgos.es' + k.url, dgt: false, donde: [+k.lng, +k.lat] }); } catch { /* solo las fijas */ } return o; },
-  async foto({ id, dgt }) { const o = await puente('foto&id=' + encodeURIComponent(id), 9000); return { hecha: +o.hecha || 0, parada: Camaras.parada$3(!!dgt, +o.hecha || 0, Date.now()), pie: Camaras.pie$3(!!dgt, +o.hecha || 0, Date.now()) }; },
+  camaras: async () => { const o = [...Camaras.webs$0(), ...Camaras.dgt$0()].map(k => ({ id: k.id, nombre: k.nombre, nota: (k.nota ?? '').replaceAll(' · ', ', '), web: k.web ?? '', dir: k.dir, dgt: k.dgt, donde: ll(k.x, k.y) })); try { for (const k of await puente({ q: 'camaras' })) if (Geo.cerca$2(+k.lat, +k.lng) && /^\/documents\/[\w/.%?&=+-]+$/.test(k.url)) o.push({ id: String(k.id), nombre: String(k.name).slice(0, 90), nota: '', web: '', dir: 'https://movilidad.aytoburgos.es' + k.url, dgt: false, donde: [+k.lng, +k.lat] }); } catch { /* solo las fijas */ } return o; },
+  async foto({ id, dgt }) { const o = await puente({ q: 'foto', id: String(id) }, 9000); return { hecha: +o.hecha || 0, parada: Camaras.parada$3(!!dgt, +o.hecha || 0, Date.now()), pie: Camaras.pie$3(!!dgt, +o.hecha || 0, Date.now()) }; },
 };
 let guia = null; const ahoraEn = f => { const [d, s] = hoy(); return s + (d > f ? 86400 : d < f ? -86400 : 0); };
 function estado(e) {
