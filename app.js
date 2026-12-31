@@ -1,4 +1,4 @@
-import { creaMapa } from './mapa.js'; import { lee, guarda } from './almacen.js'; import { h, mete, icono, tira, chapa } from './piezas.js';
+import { creaMapa, sinMapa } from './mapa.js'; import { lee, guarda } from './almacen.js'; import { h, mete, icono, tira, chapa } from './piezas.js';
 
 // ================================================================ lo que se recuerda
 const COLORES = { mora: ['#8e2a5b', '#f08db9', 'Mora'], violeta: ['#6a3fb5', '#b99cf5', 'Violeta'], mar: ['#14638f', '#7cc4ee', 'Mar'], pino: ['#1f6b4a', '#7fd3a8', 'Pino'], teja: ['#b0431e', '#f5a583', 'Teja'] };
@@ -289,8 +289,8 @@ let avT = 0; oye.calles = d => { if (d.listo) { calles = true; avance = 0; if (p
 oye.avisos = d => { A = d.l; ponAvisos(); $('#n-avisos').hidden = !A.some(a => a.por); if (pila.length === 1 && ['ir', 'avisos'].includes(pila[0].v)) repinta(); };
 async function empiezaTodo() {
   if (window.top !== window.self) { document.body.replaceChildren(); return; } yo = repasa(await lee('yo')); arrancaMotor(); viste(); oscuroYa.addEventListener('change', viste);
-  mapa = creaMapa($('#mapa'), { oscuro: esOscuro(), acento: COLORES[yo.color][0], toca, largo, mueve: () => { G.sigue = false; $('#capas').hidden = true; } }); for (const b of barra.children) b.addEventListener('click', () => { if (pila.length === 1 && pila[0].v === b.dataset.v) Hoja.pon(Hoja.en === 'medio' ? 'alto' : 'medio'); else raizEn(b.dataset.v); });
-  pinta({ nueva: true }); Hoja.pon('medio', true); motor('abre'); addEventListener('resize', () => { Hoja.pon(Hoja.en, true); mapa.tam(); }); addEventListener('online', () => { estado(); motor('refresca'); pideBuses(); }); addEventListener('offline', estado); addEventListener('pointerdown', () => { tocado = true; }, { capture: true });
+  const ops = { oscuro: esOscuro(), acento: COLORES[yo.color][0], toca, largo, mueve: () => { G.sigue = false; $('#capas').hidden = true; } }; try { mapa = creaMapa($('#mapa'), ops); } catch { mapa = sinMapa(); $('#mapa').classList.add('sin'); setTimeout(() => decir('Este navegador no puede dibujar el mapa. Lo demás funciona igual.'), 1500); } for (const b of barra.children) b.addEventListener('click', () => { if (pila.length === 1 && pila[0].v === b.dataset.v) Hoja.pon(Hoja.en === 'medio' ? 'alto' : 'medio'); else raizEn(b.dataset.v); });
+  pinta({ nueva: true }); Hoja.pon('medio', true); mapa.empieza(); motor('abre'); addEventListener('resize', () => { Hoja.pon(Hoja.en, true); mapa.tam(); }); addEventListener('online', () => { estado(); motor('refresca'); pideBuses(); }); addEventListener('offline', estado); addEventListener('pointerdown', () => { tocado = true; }, { capture: true });
   setInterval(pideBuses, 10000); setInterval(() => { if (!document.hidden) motor('refresca'); }, 300000); if (yo.ubica) ubica(false); let fuera = 0; document.addEventListener('visibilitychange', () => { if (document.hidden) { fuera = Date.now(); return; } if (G.pide) luz(true); pideBuses(); if (Date.now() - fuera > 60000) { motor('refresca'); if (Date.now() - fuera > 600000 && !G.e) { tocado = false; miraVersion(); } else miraVersion(); } if (actual?.cada) actual.cada[1](); }); servicio();
 }
 empiezaTodo();

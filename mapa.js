@@ -1,7 +1,7 @@
 // El mapa: estilo propio sobre los datos libres de OpenFreeMap (OpenStreetMap) y, encima, autobuses, paradas, rutas, cortes y cámaras.
 import { Map as Mapa } from './vendor/maplibre/maplibre-gl.mjs';
 
-const LETRA = ['ui-rounded', 'SF Pro Rounded', 'system-ui'], GORDA = ['ui-rounded', 'SF Pro Rounded', 'system-ui Bold'], BURGOS = [-3.7005, 42.3425];
+const LETRA = ['ui-rounded', 'SF Pro Rounded', 'system-ui'], GORDA = ['Rounded Bold', ...LETRA] /* el primer nombre solo dice el grosor */, BURGOS = [-3.7005, 42.3425];
 const TONOS = {
   claro: { suelo: '#f5f1f8', urbano: '#efe9f4', verde: '#dcead6', bosque: '#cfe3c9', agua: '#bcd3f0', casa: '#e5dced', filo: '#ddd2e6', calle: '#ffffff', mayor: '#ffffff', autovia: '#f8e3b8', borde: '#d9cce3', autoborde: '#dfc48c', senda: '#cdbfd8', tren: '#c6b8d2', letra: '#5d4b70', suave: '#8b7b9b', halo: '#fbf9fd', aguaLetra: '#4d74ab', verdeLetra: '#4c7a46', tinta: '#2b1b3d', papel: '#ffffff', pie: '#5d4b70' },
   oscuro: { suelo: '#1d1528', urbano: '#211830', verde: '#1f2c26', bosque: '#1c2d24', agua: '#20304d', casa: '#2a2039', filo: '#33274a', calle: '#3a2e4d', mayor: '#4a3b61', autovia: '#5c4a45', borde: '#171020', autoborde: '#171020', senda: '#45375a', tren: '#4a3d5e', letra: '#cfc2de', suave: '#9787ab', halo: '#1a1225', aguaLetra: '#8fb0e3', verdeLetra: '#8fbf8a', tinta: '#f4eefb', papel: '#2b1f3c', pie: '#cfc2de' } };
@@ -58,6 +58,9 @@ const DIBUJOS = { corte: x => { x.beginPath(); x.moveTo(22, 33); x.lineTo(46, 33
 function pin(color, letra) { const [c, x] = lienzo(76, 96); x.shadowColor = 'rgba(30,15,45,.35)'; x.shadowBlur = 7; x.shadowOffsetY = 3; x.fillStyle = color; x.strokeStyle = '#fff'; x.lineWidth = 5; x.beginPath(); x.arc(38, 36, 27, Math.PI * .82, Math.PI * 2.18); x.lineTo(38, 88); x.closePath(); x.fill(); x.shadowColor = 'transparent'; x.stroke(); x.fillStyle = '#fff'; if (letra) { x.font = `800 30px ${FUENTE}`; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(letra, 38, 38); } else { x.beginPath(); x.arc(38, 36, 10, 0, 7); x.fill(); } return saca(c, x); }
 function anillo(color) { const [c, x] = lienzo(52, 52); x.fillStyle = '#fff'; x.beginPath(); x.arc(26, 26, 20, 0, 7); x.fill(); x.strokeStyle = color; x.lineWidth = 8; x.beginPath(); x.arc(26, 26, 17, 0, 7); x.stroke(); return saca(c, x); }
 
+/** Si el navegador no puede dibujar mapas, el resto de la app sigue funcionando. */
+export const sinMapa = () => new Proxy({ centro: () => BURGOS, zoom: () => 13, m: null }, { get: (o, k) => o[k] ?? (() => undefined) });
+
 export function creaMapa(caja, { oscuro, acento, toca, largo, mueve }) {
   let tono = oscuro ? 'oscuro' : 'claro', lineas = [], listo = false, color = acento; const datos = {}, vivos = new Map(); let relleno = { top: 60, bottom: 260, left: 0, right: 0 };
   const m = new Mapa({ container: caja, style: estilo(TONOS[tono]), center: BURGOS, zoom: 13.1, minZoom: 7, maxZoom: 19, attributionControl: false, pitchWithRotate: false, dragRotate: false, touchPitch: false, maxPitch: 0, fadeDuration: 120, clickTolerance: 6, localIdeographFontFamily: false, maxBounds: [[-5.2, 41.2], [-1.9, 43.7]] });
@@ -77,7 +80,7 @@ export function creaMapa(caja, { oscuro, acento, toca, largo, mueve }) {
   function anda() { pide = 0; if (pinta() && !document.hidden) pide = requestAnimationFrame(anda); }
   const seguro = l => l.filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
   return {
-    m, lineas(l) { lineas = l; if (listo) dibujos(); }, acento(k) { color = k; if (listo) dibujos(); },
+    m, empieza() { m.jumpTo({ center: BURGOS, zoom: 13.1, padding: relleno }); }, lineas(l) { lineas = l; if (listo) dibujos(); }, acento(k) { color = k; if (listo) dibujos(); },
     tema(si) { const n = si ? 'oscuro' : 'claro'; if (n === tono) return; tono = n; listo = false; m.setStyle(estilo(TONOS[n]), { diff: false }); },
     relleno(r) { relleno = { ...relleno, ...r }; },
     buses(l) { const ya = new Set(); const quieto = matchMedia('(prefers-reduced-motion: reduce)').matches; for (const b of l) { ya.add(b.k); const v = vivos.get(b.k), lejos = v && Math.hypot(v.ya[0] - b.donde[0], v.ya[1] - b.donde[1]) > .02; vivos.set(b.k, { ...b, a: b.donde, de: v && !lejos && !quieto ? v.ya : b.donde, ya: b.donde }); } for (const k of vivos.keys()) if (!ya.has(k)) vivos.delete(k); t0 = performance.now(); if (!pide) anda(); },
