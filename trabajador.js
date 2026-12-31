@@ -3,7 +3,7 @@ import { Geo, Horas, Teja, Horario, Calles, Rutas, Vivo, Plan, Guia, Avisos, Cam
 import { ArrayList, BitSet, HashMap, HashSet } from './java.js';
 import { lee, guarda } from './almacen.js';
 
-const NUBE = 'https://hxykqwzahqyymmvdrjev.supabase.co', PUENTE = NUBE + '/functions/v1/puente?q=', AVISOS = NUBE + '/storage/v1/object/public/mapa/avisos.json', MAPA = 'https://tiles.openfreemap.org', IGN = 'https://www.cartociudad.es/geocoder/api/geocoder/';
+const NUBE = 'https://hxykqwzahqyymmvdrjev.supabase.co', AVISOS = NUBE + '/storage/v1/object/public/mapa/avisos.json', MAPA = 'https://tiles.openfreemap.org', IGN = 'https://www.cartociudad.es/geocoder/api/geocoder/';
 let h = null, c = null, r = null, av = null, mio = { lineas: [], sitios: [] };
 const di = (ev, d) => postMessage({ ev, d });
 
@@ -13,7 +13,10 @@ async function pide(u, ms, tope, mas = {}) {
   if (!x.ok) throw new Error('respuesta ' + x.status); if (x.status === 204) return { x, b: new ArrayBuffer(0) }; const b = await x.arrayBuffer(); if (b.byteLength > tope) throw new Error('respuesta enorme'); return { x, b };
 }
 const texto = b => new TextDecoder().decode(b), i8 = b => new Int8Array(b);
-const puente = async (q, ms = 12000) => JSON.parse(texto((await pide(PUENTE + q, ms, 1 << 21)).b));
+/** El Ayuntamiento no contesta a servidores de fuera de Europa: se pide que el puente trabaje desde París. Si allí hay una avería, desde donde toque. */
+let paris = true, fallos = 0;
+async function alPuente(q, ms, tope) { try { const r = await pide(NUBE + '/functions/v1/puente?' + (paris ? 'forceFunctionRegion=eu-west-3&' : '') + 'q=' + q, ms, tope); fallos = 0; return r; } catch (e) { if (++fallos % 3 === 0) paris = !paris; throw e; } }
+const puente = async (q, ms = 12000) => JSON.parse(texto((await alPuente(q, ms, 1 << 21)).b));
 
 // ---------------------------------------------------------------- arranque
 let calculo = null; const rutas = () => calculo ??= new Rutas().$init$2(h, c);
@@ -38,7 +41,7 @@ let conHorarios = null;
 function horarios(ya) {
   return conHorarios ??= (async () => {
     const v = await lee('horario'); if (!ya && h && v && Date.now() - v.t < 12 * 3600000) return false; if (!h) di('prepara', 'Bajando los horarios de los autobuses…');
-    const { x, b } = await pide(PUENTE + 'horario' + (h && v && v.marca ? '&si=' + encodeURIComponent(v.marca) : ''), 40000, 12 << 20); let nuevo = false;
+    const { x, b } = await alPuente('horario' + (h && v && v.marca ? '&si=' + encodeURIComponent(v.marca) : ''), 40000, 12 << 20); let nuevo = false;
     if (x.status !== 204) { const n = Horario.leer$1(i8(b)); await guarda('horario', { b: n.guardar$0(), marca: x.headers.get('X-Marca') || '', t: Date.now() }); h = n; calculo = null; nuevo = true; if (av) av.situar$2(c, h); } else await guarda('horario', { ...v, t: Date.now() });
     daHorario(); if (nuevo && av) daAvisos(); if (!av) { const g = await lee('avisos'); if (g) try { ponAvisos(g.t); } catch { av = null; } } return nuevo;
   })().finally(() => { conHorarios = null; });
