@@ -1,7 +1,7 @@
 // El motor (el mismo que el de ATALAK) en su propio hilo: horarios, calles, autobuses en directo, rutas y guía. La pantalla solo pide y pinta.
 import { Geo, Horas, Teja, Horario, Calles, Rutas, Vivo, Plan, Guia, Avisos, Camaras, Fluidez, Datos, Guardado$Sitio, Plan$Foto } from './motor.js';
 import { ArrayList, BitSet, HashMap, HashSet } from './java.js';
-import { lee, guarda, borra } from './almacen.js';
+import { lee, leeBien, guarda, borra } from './almacen.js';
 
 const NUBE = 'https://hxykqwzahqyymmvdrjev.supabase.co', AVISOS = NUBE + '/storage/v1/object/public/mapa/avisos.json', MAPA = 'https://tiles.openfreemap.org', IGN = 'https://www.cartociudad.es/geocoder/api/geocoder/';
 let h = null, c = null, r = null, av = null, mio = { lineas: [], sitios: [] };
@@ -130,7 +130,7 @@ async function trafico({ caja: [oe, su, es, no], zoom }) {
 }
 
 const HACE = {
-  conectado: async () => !!await conEquipo(),
+  conectado: async () => !!(equipo ??= await leeBien('equipo') || null),
   /** Da de alta este móvil con un código de un solo uso. La llave nace aquí y no se puede sacar. */
   async alta({ codigo }) {
     const k = await crypto.subtle.generateKey(EC, false, ['sign', 'verify']), publica = b64(await crypto.subtle.exportKey('spki', k.publicKey)); try { const { id } = JSON.parse(texto((await manda('alta', k.privateKey, { codigo: String(codigo).slice(0, 40), publica }, 15000, 4096)).b)); if (!/^[0-9a-f-]{36}$/.test(id)) return 'red'; const e = { id, llave: k.privateKey }; if (!await guarda('equipo', e)) return 'red'; equipo = e; horarios(false).catch(() => {}); return 'bien'; } catch (x) { return x.que === 'codigo' || x.que === 'espera' ? x.que : 'red'; }
